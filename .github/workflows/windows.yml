@@ -14,6 +14,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - name: Build with MSVC
         run: cargo build --release --locked --target x86_64-pc-windows-msvc
       - name: Smoke test startup and Settings saves
