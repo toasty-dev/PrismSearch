@@ -18,8 +18,55 @@ struct Locations {
 struct Location {
     name: String,
     country: Option<String>,
+    #[serde(default)]
+    country_code: serde_json::Value,
     latitude: f64,
     longitude: f64,
+}
+
+#[derive(Clone, Copy)]
+enum TemperatureUnit {
+    Celsius,
+    Fahrenheit,
+}
+
+impl TemperatureUnit {
+    fn for_country(code: Option<&str>) -> Self {
+        match code {
+            Some("US" | "AS" | "GU" | "MP" | "PR" | "UM" | "VI") => Self::Fahrenheit,
+            _ => Self::Celsius,
+        }
+    }
+
+    const fn other(self) -> Self {
+        match self {
+            Self::Celsius => Self::Fahrenheit,
+            Self::Fahrenheit => Self::Celsius,
+        }
+    }
+
+    const fn symbol(self) -> &'static str {
+        match self {
+            Self::Celsius => "°C",
+            Self::Fahrenheit => "°F",
+        }
+    }
+
+    fn format(self, celsius: f64) -> String {
+        let value = match self {
+            Self::Celsius => celsius,
+            Self::Fahrenheit => celsius.mul_add(1.8, 32.0),
+        };
+        format!("{value:.1} {}", self.symbol())
+    }
+
+    fn markup(self, celsius: f64) -> String {
+        format!(
+            r#"<span data-weather-alt="{}">{}</span>"#,
+            self.other().format(celsius),
+            self.format(celsius)
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -166,7 +213,7 @@ fn timestamp(text: &str) -> bool {
         && text[14..16].parse::<u8>().is_ok_and(|minute| minute < 60)
 }
 
-fn hourly_chart(forecast: &Forecast) -> String {
+fn hourly_chart(forecast: &Forecast, unit: TemperatureUnit) -> String {
     let Some(now) = forecast
         .current
         .time
@@ -237,28 +284,33 @@ fn hourly_chart(forecast: &Forecast) -> String {
         .map(|(x, y)| format!("{x:.1},{y:.1}"))
         .collect::<Vec<_>>()
         .join(" ");
+    let symbol = unit.symbol();
+    let alternate = unit.other().symbol();
     let mut chart = format!(
-        r#"<section class="weather-hourly"><h3>Hourly forecast</h3><p>Temperature in °C · local time</p><svg class="weather-chart" viewBox="0 0 600 120" role="group" aria-label="Hourly temperature trend"><line class="weather-axis" x1="30" y1="110" x2="570" y2="110"/><polyline class="weather-line" points="{path}"/>"#
+        r#"<section class="weather-hourly"><h3>Hourly forecast</h3><p>Temperature in <span data-weather-alt="{alternate}">{symbol}</span> · local time</p><svg class="weather-chart" viewBox="0 0 600 120" role="group" aria-label="Hourly temperature trend"><line class="weather-axis" x1="30" y1="110" x2="570" y2="110"/><polyline class="weather-line" points="{path}"/>"#
     );
     let mut rows = String::new();
     for ((time, value), (x, y)) in points.iter().zip(coordinates) {
-        let detail = format!("{} {}: {:.1} °C", &time[..10], &time[11..], value);
+        let time = format!("{} {}", &time[..10], &time[11..]);
+        let detail = format!("{time}: {}", unit.format(*value));
+        let alternate = unit.other().format(*value);
         let _ = write!(
             chart,
-            r#"<g class="weather-point" tabindex="0" role="button" aria-label="{detail}" data-detail="{detail}"><title>{detail}</title><line class="weather-crosshair" x1="{x:.1}" x2="{x:.1}" y1="15" y2="110"/><circle class="weather-hit" cx="{x:.1}" cy="{y:.1}" r="12"/><circle class="weather-dot" cx="{x:.1}" cy="{y:.1}" r="4"/></g>"#
+            r#"<g class="weather-point" tabindex="0" role="button" aria-label="{detail}"><title data-weather-alt="{time}: {alternate}">{detail}</title><line class="weather-crosshair" x1="{x:.1}" x2="{x:.1}" y1="15" y2="110"/><circle class="weather-hit" cx="{x:.1}" cy="{y:.1}" r="12"/><circle class="weather-dot" cx="{x:.1}" cy="{y:.1}" r="4"/></g>"#
         );
         let _ = write!(
             rows,
-            "<tr><td>{} {}</td><td>{value:.1} °C</td></tr>",
-            &time[..10],
-            &time[11..]
+            "<tr><td>{time}</td><td>{}</td></tr>",
+            unit.markup(*value)
         );
     }
     let first = points.first().map_or("", |(time, _)| &time[11..]);
     let last = points.last().map_or("", |(time, _)| &time[11..]);
     let _ = write!(
         chart,
-        r#"</svg><p class="weather-range"><span>{first}–{last}</span><span>Low {min:.1} °C · High {max:.1} °C</span></p><p class="weather-detail" aria-live="polite">Hourly temperature</p><details><summary>Hourly forecast table</summary><table><thead><tr><th scope="col">Local time</th><th scope="col">Temperature</th></tr></thead><tbody>{rows}</tbody></table></details></section>"#
+        r#"</svg><p class="weather-range"><span>{first}–{last}</span><span>Low {} · High {}</span></p><p class="weather-detail" aria-live="polite">Hourly temperature</p><details><summary>Hourly forecast table</summary><table><thead><tr><th scope="col">Local time</th><th scope="col">Temperature</th></tr></thead><tbody>{rows}</tbody></table></details></section>"#,
+        unit.markup(min),
+        unit.markup(max)
     );
     chart
 }
@@ -267,6 +319,9 @@ fn card(place: &str, result: Option<(Location, Forecast)>) -> String {
     match result {
         Some((location, forecast)) => {
             let current = &forecast.current;
+            let unit = TemperatureUnit::for_country(location.country_code.as_str());
+            let fahrenheit = matches!(unit, TemperatureUnit::Fahrenheit);
+            let temperature = unit.markup(current.temperature_2m);
             let name = escape(&location.name);
             let country = location
                 .country
@@ -283,20 +338,24 @@ fn card(place: &str, result: Option<(Location, Forecast)>) -> String {
                 _ => "?",
             };
             let mut details = String::new();
-            for (label, value, unit) in [
-                ("Feels like", current.apparent_temperature, "°C"),
+            if let Some(value) = current
+                .apparent_temperature
+                .filter(|value| value.is_finite())
+            {
+                let _ = write!(details, "<span>Feels like {}</span>", unit.markup(value));
+            }
+            for (label, value, suffix) in [
                 ("Humidity", current.relative_humidity_2m, "%"),
                 ("Wind", current.wind_speed_10m, "km/h"),
             ] {
                 if let Some(value) = value.filter(|value| value.is_finite()) {
-                    let _ = write!(details, "<span>{label} {value:.1} {unit}</span>");
+                    let _ = write!(details, "<span>{label} {value:.1} {suffix}</span>");
                 }
             }
-            let chart = hourly_chart(&forecast);
+            let chart = hourly_chart(&forecast, unit);
             format!(
-                r#"<section class="rich-card weather-card"><h2 class="icon-label">{}Weather in {name}{country}</h2><div class="weather-current"><span class="weather-icon" aria-hidden="true">{icon}</span><p><strong>{:.1} °C</strong><br>{}</p></div><p class="weather-details">{details}</p>{chart}<p>Source: <a href="https://open-meteo.com/" rel="noreferrer">Open-Meteo</a></p></section>"#,
+                r#"<section class="rich-card weather-card"><div class="weather-header"><h2 class="icon-label">{}Weather in {name}{country}</h2><button class="weather-units" type="button" role="switch" aria-label="Use Fahrenheit" aria-checked="{fahrenheit}" hidden><span aria-hidden="true">°C</span><span aria-hidden="true">°F</span></button></div><div class="weather-current"><span class="weather-icon" aria-hidden="true">{icon}</span><p><strong>{temperature}</strong><br>{}</p></div><p class="weather-details">{details}</p>{chart}<p>Source: <a href="https://open-meteo.com/" rel="noreferrer">Open-Meteo</a></p></section>"#,
                 Icon::Cloud,
-                current.temperature_2m,
                 condition(current.weather_code)
             )
         }

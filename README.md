@@ -73,21 +73,23 @@ cargo build --release --locked
 
 - **Web:** DuckDuckGo, Bing, Startpage, and Yahoo are on by default. Results are deduplicated and ranked by provider agreement and text relevance. Optional sources: Wikipedia (no key) and [Brave Search](https://brave.com/search/api/) (`BRAVE_SEARCH_API_KEY` or a key in **Settings → Providers**).
 - **Other categories:** Images and Videos preserve thumbnail aspect ratios. Images, Videos, News, and Shopping show Bing cards. Web, Images, Videos, and News support scrolling or **Load more**, up to 20 pages.
-- **Provider access:** Some sources use public HTML and can rate-limit or fail. PrismSearch shows the remaining results without bypassing challenges. Ecosia and Mojeek are not included: no ongoing free integration that permits combining their results was verified.
+- **Provider access:** Some sources use public HTML and can rate-limit or fail. The first Direct Web page opens while providers are still searching, then fills in the ranked results. Once enough distinct results arrive, slow sources can be skipped.
 - **Address bar:** Turn on **Search by URL** under **Settings → Search**, then add `http://127.0.0.1:8080/search?q=%s` as a custom engine. URL searches can appear in browser history or proxy logs. Other categories, pagination, and MCP still use POST.
 
 ### Rich Results
 
 | Try | What appears |
 | --- | --- |
-| `(12 + 8) / 4`, `10 km to mi` | Calculator or converter |
-| `timer 5 min`, `color #89a1e2` | Timer or color picker |
+| `calculator`, `6 x 7`, `what is 15% of 20`, `30 is what % of 100` | Calculator |
+| `10 km to mi` | Unit converter |
+| `timer`, `timer 5 min`, `stopwatch` | Countdown or count-up timer |
+| `color picker`, `color #89a1e2` | Color picker |
 | `Ada Lovelace` | Article lead and available image when the first result is an English Wikipedia article |
 | `hello` | Single-word definition, with **Dictionary** enabled |
 | `weather in Oslo` | Forecast and hourly chart, with **Weather** enabled |
 | `Oslo` in Maps | Map, with **Map previews** enabled |
 
-Enable optional Rich Results under **Settings → Search**. The first four tools run locally; Dictionary sends single words to the Free Dictionary API, Weather sends places to Open-Meteo, and Maps also loads OpenStreetMap in the browser. Dictionary, map previews, and Wikipedia cards do not run on I2P; Wikipedia and Dictionary cards are first-page Web features and are not returned by MCP.
+Toggle individual widgets under **Settings → Rich Results**. The calculator, converter, timer, and color picker run locally; Dictionary sends single words to the Free Dictionary API, Weather sends places to Open-Meteo and defaults to the location’s temperature unit, with a °C/°F switch. Map previews also load OpenStreetMap in the browser. Dictionary, map previews, and Wikipedia cards do not run on I2P; Wikipedia and Dictionary cards are first-page Web features and are not returned by MCP.
 
 ### AI Overview
 

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     providers::{DEFAULT_PROVIDERS, Provider},
+    rich::Tools,
     theme::Theme,
 };
 
@@ -49,6 +50,24 @@ pub enum DictionaryMode {
     Free,
 }
 
+#[derive(Deserialize, Serialize, Clone, Copy)]
+#[serde(default, deny_unknown_fields)]
+pub struct RichResults {
+    pub tools: Tools,
+    pub wikipedia: bool,
+    pub overview: bool,
+}
+
+impl Default for RichResults {
+    fn default() -> Self {
+        Self {
+            tools: Tools::default(),
+            wikipedia: true,
+            overview: true,
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -71,6 +90,7 @@ pub struct Config {
     pub weather: bool,
     pub dictionary: DictionaryMode,
     pub map_previews: bool,
+    pub rich_results: RichResults,
     pub favicon_mode: FaviconMode,
     #[serde(skip)]
     pub custom_css: String,
@@ -98,6 +118,7 @@ impl Default for Config {
             weather: false,
             dictionary: DictionaryMode::Off,
             map_previews: false,
+            rich_results: RichResults::default(),
             favicon_mode: FaviconMode::Local,
             custom_css: String::new(),
         }

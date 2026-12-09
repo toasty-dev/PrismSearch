@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::{
     Server, build_app,
-    config::{AiOverview, BrowserSearch, Config, DictionaryMode, FaviconMode},
+    config::{AiOverview, BrowserSearch, Config, DictionaryMode, FaviconMode, RichResults},
     icon::Icon,
     providers::ALL,
     same_site,
@@ -44,6 +44,20 @@ impl KeyAction {
                 Err("Enter a new key or remove the saved key for a provider, not both.")
             }
         }
+    }
+}
+
+#[derive(Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Toggle {
+    #[default]
+    Off,
+    On,
+}
+
+impl Toggle {
+    const fn enabled(&self) -> bool {
+        matches!(self, Self::On)
     }
 }
 
@@ -88,6 +102,19 @@ pub struct SettingsForm {
     dictionary: DictionaryMode,
     #[serde(default)]
     map_previews: bool,
+    rich_controls: Option<Toggle>,
+    #[serde(default)]
+    rich_calculator: Toggle,
+    #[serde(default)]
+    rich_conversion: Toggle,
+    #[serde(default)]
+    rich_timer: Toggle,
+    #[serde(default)]
+    rich_color: Toggle,
+    #[serde(default)]
+    rich_wikipedia: Toggle,
+    #[serde(default)]
+    rich_overview: Toggle,
     #[serde(default)]
     favicon_mode: FaviconMode,
 }
@@ -152,6 +179,20 @@ impl SettingsForm {
             weather: self.weather,
             dictionary: self.dictionary,
             map_previews: self.map_previews,
+            rich_results: if self.rich_controls == Some(Toggle::On) {
+                RichResults {
+                    tools: crate::rich::Tools {
+                        calculator: self.rich_calculator.enabled(),
+                        conversion: self.rich_conversion.enabled(),
+                        timer: self.rich_timer.enabled(),
+                        color: self.rich_color.enabled(),
+                    },
+                    wikipedia: self.rich_wikipedia.enabled(),
+                    overview: self.rich_overview.enabled(),
+                }
+            } else {
+                current.rich_results
+            },
             favicon_mode: self.favicon_mode,
             custom_css: String::new(),
         })
@@ -215,7 +256,10 @@ pub async fn save(
     let Ok(app) = build_app(config) else {
         return error("Could not configure the search clients.");
     };
-    if app.config.ai_overview == AiOverview::Groq && app.overview.is_none() {
+    if app.config.rich_results.overview
+        && app.config.ai_overview == AiOverview::Groq
+        && app.overview.is_none()
+    {
         return error("Add a Groq API key before enabling AI Overview.");
     }
     if app.config.save(&server.config_path).is_err() {
@@ -369,6 +413,47 @@ fn overview_controls(config: &Config) -> String {
     html
 }
 
+fn rich_controls(config: &Config) -> String {
+    let tools = config.rich_results.tools;
+    let mut html = String::from(
+        r#"<section id="rich-results" class="settings-section"><h2>Rich Results</h2><input type="hidden" name="rich_controls" value="on"><fieldset class="settings-group"><legend class="sr-only">Enabled Rich Results</legend><div>"#,
+    );
+    for (name, value, label, enabled) in [
+        ("rich_calculator", "on", "Calculator", tools.calculator),
+        ("rich_conversion", "on", "Unit conversion", tools.conversion),
+        ("rich_timer", "on", "Timer and stopwatch", tools.timer),
+        ("rich_color", "on", "Color picker", tools.color),
+        ("weather", "true", "Weather", config.weather),
+        (
+            "dictionary",
+            "free",
+            "Dictionary",
+            config.dictionary == DictionaryMode::Free,
+        ),
+        (
+            "rich_wikipedia",
+            "on",
+            "Wikipedia",
+            config.rich_results.wikipedia,
+        ),
+        ("map_previews", "true", "Map previews", config.map_previews),
+        (
+            "rich_overview",
+            "on",
+            "AI Overview",
+            config.rich_results.overview,
+        ),
+    ] {
+        let checked = if enabled { " checked" } else { "" };
+        let _ = write!(
+            html,
+            r#"<label><input type="checkbox" name="{name}" value="{value}"{checked}> {label}</label>"#
+        );
+    }
+    html.push_str("</div></fieldset><p>APIs: Open-Meteo, OpenStreetMap, Free Dictionary API, Wikimedia, and your AI Overview provider.</p></section>");
+    html
+}
+
 fn theme_controls(config: &Config) -> String {
     let defaults = serde_json::to_string(&Theme::default()).unwrap_or_default();
     let theme = config
@@ -445,14 +530,12 @@ fn render(status: StatusCode, config: Option<&Config>, notice: Option<&str>) -> 
         let checked = |enabled| if enabled { " checked" } else { "" };
         let _ = write!(
             html,
-            r##"<form class="settings-form" action="/settings" method="post"><nav class="settings-nav" aria-label="Settings sections"><p>On this page</p><a href="#providers">{}Providers</a><a href="#behavior">{}Search</a><a href="#appearance">{}Display</a><a href="#theme">{}Theme</a><a href="#overview">{}AI Overview</a><a href="#network">{}Network</a></nav><div class="settings-content">{}
-<section id="behavior" class="settings-section"><h2>Search</h2><p>Set how searches and Rich Results work.</p><fieldset class="settings-group"><legend>Results</legend><div>
+            r##"<form class="settings-form" action="/settings" method="post"><nav class="settings-nav" aria-label="Settings sections"><p>On this page</p><a href="#providers">{}Providers</a><a href="#behavior">{}Search</a><a href="#rich-results">{}Rich Results</a><a href="#appearance">{}Display</a><a href="#theme">{}Theme</a><a href="#overview">{}AI Overview</a><a href="#network">{}Network</a></nav><div class="settings-content">{}
+<section id="behavior" class="settings-section"><h2>Search</h2><fieldset class="settings-group"><legend>Results</legend><div>
 <label>Search by URL <select name="browser_search" aria-describedby="browser-search-note" title="Enable the address-bar search template"><option value="post_only"{}>Off</option><option value="url"{}>On</option></select></label>
 <label>Results per page <input type="number" name="result_limit" min="1" max="40" required value="{}" title="Number of merged results on each page"></label></div><p id="browser-search-note">Uses <code>/search?q=%s</code>. Queries may appear in browser history or proxy logs.</p></fieldset>
-<fieldset class="settings-group"><legend>Rich Results</legend><div>
-<label><input type="checkbox" name="weather" value="true"{}> <span title="Show forecasts for queries such as weather in Oslo">Weather<small>Sends place names to Open-Meteo.</small></span></label>
-<label><input type="checkbox" name="dictionary" value="free"{}> <span title="Define single words on Direct Web searches">Dictionary<small>Sends single words to Free Dictionary API.</small></span></label>
-<label><input type="checkbox" name="map_previews" value="true"{}> <span title="Show interactive maps on the Direct route">Map previews<small>Uses Open-Meteo and OpenStreetMap.</small></span></label></div></fieldset></section>
+</section>
+{}
 <section id="appearance" class="settings-section"><h2>Display</h2><p>Choose what appears beside Web results.</p><fieldset class="settings-group"><legend>Site icons</legend><div>
 <label>Icon style <select name="favicon_mode" title="Use initials or fetch site favicons"><option value="local"{}>Initials</option><option value="duckduckgo"{}>Favicons</option></select></label></div><p>Favicons send public result domains to DuckDuckGo.</p></fieldset></section>
 {}
@@ -466,6 +549,7 @@ fn render(status: StatusCode, config: Option<&Config>, notice: Option<&str>) -> 
 <div class="settings-actions"><button type="submit">Save settings</button><span>Applies to this instance.</span></div></div></form>"##,
             Icon::Layers,
             Icon::Search,
+            Icon::Calculator,
             Icon::Display,
             Icon::Palette,
             Icon::Sparkles,
@@ -474,9 +558,7 @@ fn render(status: StatusCode, config: Option<&Config>, notice: Option<&str>) -> 
             if url_search { "" } else { " selected" },
             if url_search { " selected" } else { "" },
             config.result_limit,
-            checked(config.weather),
-            checked(config.dictionary == DictionaryMode::Free),
-            checked(config.map_previews),
+            rich_controls(config),
             selected_icon(FaviconMode::Local),
             selected_icon(FaviconMode::DuckDuckGo),
             theme_controls(config),

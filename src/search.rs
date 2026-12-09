@@ -1,7 +1,13 @@
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use reqwest::{Client, StatusCode, Url, header::HeaderValue};
-use tokio::task::JoinSet;
+use tokio::{
+    task::JoinSet,
+    time::{Instant, timeout_at},
+};
 
 use crate::providers::{Category, Hit, Provider};
 
@@ -200,7 +206,50 @@ pub struct Backends<'a> {
     pub brave_key: Option<&'a HeaderValue>,
 }
 
-pub async fn run(backends: &Backends<'_>, sources: &[Provider], search: Query<'_>) -> Results {
+type ProviderHits = Result<Vec<Hit>, &'static str>;
+
+async fn collect_hits(
+    mut tasks: JoinSet<(Provider, ProviderHits)>,
+    fast_limit: Option<usize>,
+) -> HashMap<Provider, ProviderHits> {
+    let earliest = Instant::now() + Duration::from_millis(1250);
+    let mut deadline = None;
+    let mut unique = HashSet::new();
+    let mut hits = HashMap::new();
+    loop {
+        let result = match deadline {
+            Some(deadline) => match timeout_at(deadline, tasks.join_next()).await {
+                Ok(result) => result,
+                Err(_) => break,
+            },
+            None => tasks.join_next().await,
+        };
+        let Some(result) = result else { break };
+        if let Ok((provider, result)) = result {
+            if let Some(limit) = fast_limit
+                && deadline.is_none()
+                && let Ok(batch) = &result
+            {
+                unique.extend(batch.iter().filter_map(|hit| {
+                    let mut url = hit.url.clone();
+                    canonical_key(&mut url)
+                }));
+                if unique.len() >= limit.min(8) {
+                    deadline = Some(earliest.max(Instant::now() + Duration::from_millis(350)));
+                }
+            }
+            hits.insert(provider, result);
+        }
+    }
+    hits
+}
+
+pub async fn run(
+    backends: &Backends<'_>,
+    sources: &[Provider],
+    search: Query<'_>,
+    fast: bool,
+) -> Results {
     let Query {
         text: query,
         limit,
@@ -209,8 +258,11 @@ pub async fn run(backends: &Backends<'_>, sources: &[Provider], search: Query<'_
         timeout,
     } = search;
     let mut tasks = JoinSet::new();
-    let mut hits = HashMap::new();
-    for &provider in sources.iter().filter(|source| source.supports(category)) {
+    let active = sources
+        .iter()
+        .copied()
+        .filter(|source| source.supports(category));
+    for provider in active.clone() {
         let client = backends.client.clone();
         let key = backends
             .brave_key
@@ -232,15 +284,14 @@ pub async fn run(backends: &Backends<'_>, sources: &[Provider], search: Query<'_
             (provider, hits)
         });
     }
-    while let Some(result) = tasks.join_next().await {
-        if let Ok((provider, result)) = result {
-            hits.insert(provider, result);
-        }
-    }
+    let mut hits = collect_hits(tasks, fast.then_some(limit)).await;
     let mut results = merge(
-        sources
-            .iter()
-            .filter_map(|provider| hits.remove(provider).map(|hits| (*provider, hits))),
+        active.map(|provider| {
+            (
+                provider,
+                hits.remove(&provider).unwrap_or(Err("Slow response")),
+            )
+        }),
         if category == Category::Videos {
             70
         } else {
@@ -295,19 +346,9 @@ fn merge(
             }
         };
         for (rank, mut hit) in (0_u32..).zip(hits) {
-            if !matches!(hit.url.scheme(), "http" | "https")
-                || !hit.url.has_host()
-                || !hit.url.username().is_empty()
-                || hit.url.password().is_some()
-            {
+            let Some(canonical) = canonical_key(&mut hit.url) else {
                 continue;
-            }
-            strip_tracking(&mut hit.url);
-            let mut canonical = hit.url.clone();
-            canonical.set_fragment(None);
-            if canonical.scheme() == "http" && canonical.port().is_none() {
-                let _ = canonical.set_scheme("https");
-            }
+            };
             let relevance = if category == Category::Web {
                 0.0
             } else {
@@ -419,6 +460,23 @@ fn relevance(terms: &[String], phrase: &[String], hit: &Hit) -> f64 {
         0.0
     };
     weight / count + bonus
+}
+
+fn canonical_key(url: &mut Url) -> Option<Url> {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    strip_tracking(url);
+    let mut canonical = url.clone();
+    canonical.set_fragment(None);
+    if canonical.scheme() == "http" && canonical.port().is_none() {
+        let _ = canonical.set_scheme("https");
+    }
+    Some(canonical)
 }
 
 fn strip_tracking(url: &mut Url) {

@@ -1,17 +1,51 @@
 use std::fmt::Write;
 
-use crate::icon::Icon;
+use serde::{Deserialize, Serialize};
+
+use crate::{icon::Icon, view};
 
 type Detector = fn(&str) -> Option<String>;
 
-const DETECTORS: &[Detector] = &[color, timer, conversion, calculator];
+const EXPRESSION_LIMIT: usize = 256;
 
-pub fn render(query: &str) -> Option<String> {
+#[derive(Deserialize, Serialize, Clone, Copy)]
+#[serde(default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent Rich Result settings"
+)]
+pub struct Tools {
+    pub calculator: bool,
+    pub conversion: bool,
+    pub timer: bool,
+    pub color: bool,
+}
+
+impl Default for Tools {
+    fn default() -> Self {
+        Self {
+            calculator: true,
+            conversion: true,
+            timer: true,
+            color: true,
+        }
+    }
+}
+
+pub fn render_with(query: &str, tools: Tools) -> Option<String> {
     let query = query.trim();
-    if query.len() > 256 {
+    if query.len() > EXPRESSION_LIMIT {
         return None;
     }
-    DETECTORS.iter().find_map(|detect| detect(query))
+    let detectors: [(bool, Detector); 4] = [
+        (tools.color, color),
+        (tools.timer, timer),
+        (tools.conversion, conversion),
+        (tools.calculator, calculator),
+    ];
+    detectors
+        .into_iter()
+        .find_map(|(enabled, detect)| if enabled { detect(query) } else { None })
 }
 
 fn card(icon: Icon, title: &str, content: &str) -> String {
@@ -23,7 +57,7 @@ fn card(icon: Icon, title: &str, content: &str) -> String {
 fn color(query: &str) -> Option<String> {
     let lower = query.to_ascii_lowercase();
     let value = if lower == "color picker" || lower == "colour picker" {
-        "#000000".to_owned()
+        "#3b82f6".to_owned()
     } else {
         let hex = lower
             .strip_prefix("color ")
@@ -47,7 +81,7 @@ fn color(query: &str) -> Option<String> {
         Icon::Palette,
         "Color picker",
         &format!(
-            "<div data-rich-color><label>Choose color <input type=\"color\" value=\"{value}\"></label><label>Hex <input data-color-hex value=\"{value}\" maxlength=\"7\" spellcheck=\"false\"></label><p class=\"rich-value\">{value}</p><p data-color-rgb></p><p role=\"status\" data-color-status></p></div>"
+            r#"<div data-rich-color><div class="rich-color-controls" hidden><div data-color-field role="group" tabindex="0" aria-label="Saturation and brightness" aria-describedby="color-keyboard"><span aria-hidden="true"></span></div><span id="color-keyboard" class="sr-only">Arrow keys adjust saturation and brightness.</span><label>Hue <input data-color-hue type="range" min="0" max="359" value="0"></label></div><div class="rich-color-value"><svg aria-hidden="true" focusable="false" data-color-preview><rect width="100%" height="100%" fill="{value}"/></svg><label>Hex <input data-color-hex value="{value}" maxlength="7" spellcheck="false" autocomplete="off" readonly></label></div><p role="status" data-color-status></p></div>"#,
         ),
     ))
 }
@@ -55,28 +89,42 @@ fn color(query: &str) -> Option<String> {
 fn timer(query: &str) -> Option<String> {
     let lower = query.to_ascii_lowercase();
     let mut parts = lower.split_whitespace();
-    if parts.next()? != "timer" {
-        return None;
-    }
-    let number = parts.next()?.parse::<u64>().ok()?;
-    let multiplier = match parts.next()? {
-        "s" | "sec" | "secs" | "second" | "seconds" => 1,
-        "m" | "min" | "mins" | "minute" | "minutes" => 60,
-        "h" | "hr" | "hrs" | "hour" | "hours" => 3600,
+    let stopwatch = match parts.next()? {
+        "stopwatch" if parts.clone().next().is_none() => true,
+        "timer" => false,
         _ => return None,
     };
-    if parts.next().is_some() {
-        return None;
-    }
-    let seconds = number.checked_mul(multiplier)?;
-    if !(1..=604_800).contains(&seconds) {
-        return None;
-    }
+    let (title, seconds, duration) = if stopwatch {
+        ("Stopwatch", 0, String::new())
+    } else {
+        let seconds = match parts.next() {
+            None => 300,
+            Some(number) => {
+                let multiplier = match parts.next()? {
+                    "s" | "sec" | "secs" | "second" | "seconds" => 1,
+                    "m" | "min" | "mins" | "minute" | "minutes" => 60,
+                    "h" | "hr" | "hrs" | "hour" | "hours" => 3600,
+                    _ => return None,
+                };
+                number.parse::<u64>().ok()?.checked_mul(multiplier)?
+            }
+        };
+        if parts.next().is_some() || !(1..=604_800).contains(&seconds) {
+            return None;
+        }
+        (
+            "Timer",
+            seconds,
+            format!(
+                r#"<label>Duration (seconds)<input data-timer-duration type="number" min="1" max="604800" step="1" value="{seconds}"></label>"#
+            ),
+        )
+    };
     Some(card(
         Icon::Clock,
-        "Timer",
+        title,
         &format!(
-            "<div data-rich-timer=\"{seconds}\"><label>Duration (seconds) <input data-timer-duration type=\"number\" min=\"1\" max=\"604800\" step=\"1\" value=\"{seconds}\"></label><p class=\"rich-value\" aria-live=\"off\">{}</p><p role=\"status\" data-timer-status></p><div class=\"rich-actions\"><button type=\"button\" data-timer-start>Start</button><button type=\"button\" data-timer-pause>Pause</button><button type=\"button\" data-timer-reset>Reset</button></div></div>",
+            r#"<div data-rich-timer="{seconds}">{duration}<p class="rich-value" role="timer" aria-label="{title}">{}</p><div class="rich-actions"><button type="button" data-timer-start>Start</button><button type="button" data-timer-pause>Pause</button><button type="button" data-timer-reset>Reset</button></div><p role="status" data-timer-status></p></div>"#,
             timer_display(seconds)
         ),
     ))
@@ -208,35 +256,26 @@ fn format_number(value: f64) -> String {
 }
 
 struct Parser<'a> {
-    input: &'a [u8],
-    pos: usize,
+    input: &'a str,
 }
 
 impl Parser<'_> {
-    fn space(&mut self) {
-        while self
-            .input
-            .get(self.pos)
-            .is_some_and(u8::is_ascii_whitespace)
-        {
-            self.pos += 1;
-        }
-    }
-    fn take(&mut self, ch: u8) -> bool {
-        self.space();
-        if self.input.get(self.pos) == Some(&ch) {
-            self.pos += 1;
+    fn take(&mut self, token: &str) -> bool {
+        self.input = self.input.trim_start_matches(' ');
+        if let Some(rest) = self.input.strip_prefix(token) {
+            self.input = rest;
             true
         } else {
             false
         }
     }
+
     fn expression(&mut self) -> Option<f64> {
         let mut value = self.term()?;
         loop {
-            if self.take(b'+') {
+            if self.take("+") {
                 value += self.term()?;
-            } else if self.take(b'-') {
+            } else if self.take("-") {
                 value -= self.term()?;
             } else {
                 return Some(value);
@@ -246,17 +285,14 @@ impl Parser<'_> {
             }
         }
     }
+
     fn term(&mut self) -> Option<f64> {
         let mut value = self.factor()?;
         loop {
-            if self.take(b'*') {
+            if self.take("*") {
                 value *= self.factor()?;
-            } else if self.take(b'/') {
-                let divisor = self.factor()?;
-                if divisor == 0.0 {
-                    return None;
-                }
-                value /= divisor;
+            } else if self.take("/") {
+                value /= self.factor()?;
             } else {
                 return Some(value);
             }
@@ -265,69 +301,115 @@ impl Parser<'_> {
             }
         }
     }
+
     fn factor(&mut self) -> Option<f64> {
-        if self.take(b'+') {
+        if self.take("+") {
             return self.factor();
         }
-        if self.take(b'-') {
+        if self.take("-") {
             return Some(-self.factor()?);
         }
-        if self.take(b'(') {
+        let mut value = if self.take("(") {
             let value = self.expression()?;
-            return self.take(b')').then_some(value);
+            self.take(")").then_some(value)?
+        } else {
+            self.number()?
+        };
+        if self.take("%") {
+            value /= 100.0;
+            if self.take("of ") {
+                value *= self.factor()?;
+            }
         }
-        self.space();
-        let start = self.pos;
-        while self
-            .input
-            .get(self.pos)
-            .is_some_and(|ch| ch.is_ascii_digit() || *ch == b'.')
-        {
-            self.pos += 1;
-        }
-        let value = std::str::from_utf8(self.input.get(start..self.pos)?)
-            .ok()?
-            .parse::<f64>()
-            .ok()?;
         value.is_finite().then_some(value)
+    }
+
+    fn number(&mut self) -> Option<f64> {
+        let start = self.input;
+        self.digits();
+        if let Some(rest) = self.input.strip_prefix('.') {
+            self.input = rest;
+            self.digits();
+        }
+        if let Some(rest) = self.input.strip_prefix('e') {
+            self.input = rest.strip_prefix(['+', '-']).unwrap_or(rest);
+            self.digits();
+        }
+        start[..start.len() - self.input.len()].parse().ok()
+    }
+
+    fn digits(&mut self) {
+        self.input = self
+            .input
+            .trim_start_matches(|ch: char| ch.is_ascii_digit());
+    }
+}
+
+fn arithmetic(input: &str) -> Option<f64> {
+    let mut parser = Parser { input };
+    let value = parser.expression()?;
+    parser.input.is_empty().then_some(value)
+}
+
+fn calculate(query: &str) -> Option<(f64, &str)> {
+    let query = query.trim();
+    if query.len() > EXPRESSION_LIMIT {
+        return None;
+    }
+    let normalized = query
+        .trim_end_matches('?')
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+        .replace(['×', 'x'], "*")
+        .replace('÷', "/")
+        .replace('−', "-");
+    let input = normalized.strip_prefix("what is ").unwrap_or(&normalized);
+    if let Some((part, whole)) = input.split_once(" is what % of ") {
+        let ratio = arithmetic(part)? / arithmetic(whole)? * 100.0;
+        ratio.is_finite().then_some((ratio, "%"))
+    } else {
+        Some((arithmetic(input)?, ""))
     }
 }
 
 fn calculator(query: &str) -> Option<String> {
-    if !query
-        .bytes()
-        .any(|ch| matches!(ch, b'+' | b'-' | b'*' | b'/'))
-    {
-        return None;
-    }
-    let mut parser = Parser {
-        input: query.as_bytes(),
-        pos: 0,
+    let (expression, result) = if query.eq_ignore_ascii_case("calculator") {
+        ("", String::new())
+    } else {
+        if !query.contains(['+', '-', '*', '/', '%', 'x', 'X', '×', '÷', '−']) {
+            return None;
+        }
+        let (value, suffix) = calculate(query)?;
+        (query, format!("{}{suffix}", format_number(value)))
     };
-    let value = parser.expression()?;
-    parser.space();
-    if parser.pos != parser.input.len() || !value.is_finite() {
-        return None;
+    let mut keys = String::new();
+    for key in [
+        "C", "(", ")", "⌫", "7", "8", "9", "÷", "4", "5", "6", "×", "1", "2", "3", "−", "0", ".",
+        "%", "+", "=",
+    ] {
+        let label = match key {
+            "C" => r#" aria-label="Clear""#,
+            "⌫" => r#" aria-label="Backspace""#,
+            "÷" => r#" aria-label="Divide""#,
+            "×" => r#" aria-label="Multiply""#,
+            "−" => r#" aria-label="Subtract""#,
+            "=" => r#" aria-label="Calculate""#,
+            _ => "",
+        };
+        write!(
+            keys,
+            r#"<button type="button" data-calc-key="{key}"{label}>{key}</button>"#
+        )
+        .expect("write to string");
     }
     Some(card(
         Icon::Calculator,
         "Calculator",
         &format!(
-            "<div data-rich-calculator><label>Expression <input data-calc-expression value=\"{query}\" maxlength=\"256\" inputmode=\"decimal\"></label><p class=\"rich-value\">{}</p><p role=\"status\" data-calc-status></p><div class=\"rich-keypad\">{}</div><button type=\"button\" data-calc-use>Use result</button></div>",
-            format_number(value),
-            [
-                "7", "8", "9", "/", "4", "5", "6", "*", "1", "2", "3", "-", "0", ".", "(", ")",
-                "C", "⌫", "=", "+"
-            ]
-            .iter()
-            .fold(String::new(), |mut html, key| {
-                write!(
-                    html,
-                    "<button type=\"button\" data-calc-key=\"{key}\">{key}</button>"
-                )
-                .expect("write to string");
-                html
-            })
+            r#"<div data-rich-calculator><div class="rich-calc-display"><label>Expression<input data-calc-expression value="{}" maxlength="{EXPRESSION_LIMIT}" spellcheck="false" autocomplete="off"></label><output class="rich-value" aria-label="Result">{result}</output><p role="status" data-calc-status></p></div><div class="rich-keypad">{keys}</div></div>"#,
+            view::escape(expression)
         ),
     ))
 }

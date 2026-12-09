@@ -17,6 +17,7 @@ mod weather;
 mod web_transport;
 
 use std::{
+    convert::Infallible,
     env,
     error::Error,
     io,
@@ -28,6 +29,7 @@ use std::{
 
 use axum::{
     Form, Json, Router,
+    body::Body,
     extract::{
         DefaultBodyLimit, Query, State,
         rejection::{FormRejection, JsonRejection, QueryRejection},
@@ -43,7 +45,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tokio::{
     net::TcpListener,
-    sync::{Mutex, RwLock, Semaphore},
+    sync::{Mutex, OwnedSemaphorePermit, RwLock, Semaphore},
 };
 
 struct Server {
@@ -56,7 +58,7 @@ struct App {
     config: Config,
     direct: Client,
     i2p: Option<Client>,
-    searches: Semaphore,
+    searches: Arc<Semaphore>,
     brave_key: Option<HeaderValue>,
     overview: Option<Arc<overview::Generator>>,
     cooldown: Mutex<cooldown::Cooldown>,
@@ -102,14 +104,13 @@ struct ApiResponse<'a> {
 }
 
 impl App {
-    async fn search(
+    fn prepare_search(
         &self,
         query: &str,
         i2p: bool,
         category: Category,
-        browser_view: bool,
         page: usize,
-    ) -> Result<(search::Results, Option<String>), (StatusCode, &'static str)> {
+    ) -> Result<(&Client, OwnedSemaphorePermit), (StatusCode, &'static str)> {
         if query.is_empty() || query.chars().count() > 300 || query.chars().any(char::is_control) {
             return Err((
                 StatusCode::BAD_REQUEST,
@@ -122,7 +123,6 @@ impl App {
                 "This search page is not available.",
             ));
         }
-        let i2p = self.config.require_i2p || i2p;
         let client = if i2p {
             self.i2p.as_ref().ok_or((
                 StatusCode::BAD_REQUEST,
@@ -131,12 +131,26 @@ impl App {
         } else {
             &self.direct
         };
-        let _permit = self.searches.try_acquire().map_err(|_| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Search is busy. Try again shortly.",
-            )
-        })?;
+        let permit = Arc::clone(&self.searches)
+            .try_acquire_owned()
+            .map_err(|_| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Search is busy. Try again shortly.",
+                )
+            })?;
+        Ok((client, permit))
+    }
+
+    async fn search(
+        &self,
+        client: &Client,
+        query: &str,
+        i2p: bool,
+        category: Category,
+        browser_view: bool,
+        page: usize,
+    ) -> (search::Results, Option<String>) {
         let widget = async {
             if browser_view
                 && page == 1
@@ -147,7 +161,7 @@ impl App {
                 return weather::map_preview(client, query).await;
             }
             if browser_view && page == 1 && category == Category::Web {
-                if let Some(widget) = rich::render(query) {
+                if let Some(widget) = rich::render_with(query, self.config.rich_results.tools) {
                     return Some(widget);
                 }
                 if self.config.weather
@@ -171,17 +185,20 @@ impl App {
         let (results, widget) =
             tokio::join!(self.results(client, search, i2p, browser_view), widget);
         if browser_view && page == 1 && category == Category::Web && !i2p && widget.is_none() {
-            if let Some(top) = results.items.first()
+            if self.config.rich_results.wikipedia
+                && let Some(top) = results.items.first()
                 && let Some(card) = knowledge::render(client, &top.hit).await
             {
-                return Ok((results, Some(card)));
+                return (results, Some(card));
             }
-            if let Some(generator) = &self.overview {
+            if self.config.rich_results.overview
+                && let Some(generator) = &self.overview
+            {
                 let overview = generator.request_card(query, &results.items);
-                return Ok((results, overview));
+                return (results, overview);
             }
         }
-        Ok((results, widget))
+        (results, widget)
     }
 
     async fn results(
@@ -205,7 +222,8 @@ impl App {
             client,
             brave_key: self.brave_key.as_ref(),
         };
-        let mut results = search::run(&backends, &active, search).await;
+        let fast = browser_view && !i2p && search.category == Category::Web && search.page == 1;
+        let mut results = search::run(&backends, &active, search, fast).await;
         if !results.failed.is_empty() {
             let mut cooldown = self.cooldown.lock().await;
             for &(source, error) in &results.failed {
@@ -312,7 +330,7 @@ fn build_app(config: Config) -> Result<App, reqwest::Error> {
     Ok(App {
         direct,
         i2p,
-        searches: Semaphore::new(config.concurrent_searches),
+        searches: Arc::new(Semaphore::new(config.concurrent_searches)),
         brave_key,
         overview: overview.map(Arc::new),
         cooldown: Mutex::new(cooldown::Cooldown::default()),
@@ -417,32 +435,73 @@ async fn run_search(
     render_search(&app, page).await
 }
 
-async fn render_search(app: &App, mut page: view::Page<'_>) -> Response {
-    match app
-        .search(page.query, page.i2p, page.category, true, page.number)
-        .await
-    {
-        Ok((results, widget)) => {
+async fn render_search(app: &Arc<App>, mut page: view::Page<'_>) -> Response {
+    let (client, permit) =
+        match app.prepare_search(page.query, page.i2p, page.category, page.number) {
+            Ok(prepared) => prepared,
+            Err((status, message)) => {
+                page.notice = Some(message);
+                return page.render(status);
+            }
+        };
+    if !page.i2p && page.category == Category::Web && page.number == 1 {
+        let app = Arc::clone(app);
+        let query = page.query.to_owned();
+        return stream_search(page.loading(), async move {
+            let _permit = permit;
+            let (results, widget) = app
+                .search(&app.direct, &query, false, Category::Web, true, 1)
+                .await;
+            let mut page = view::Page::new(&app.config);
+            page.query = &query;
             page.results = Some(&results);
             page.widget = widget.as_deref();
-            let source_count = app
-                .config
-                .sources
-                .iter()
-                .filter(|source| source.supports(page.category))
-                .count();
-            let status = if page.category == Category::Maps && widget.is_some() {
-                StatusCode::OK
-            } else {
-                search_status(&results, source_count)
-            };
-            page.render(status)
-        }
-        Err((status, message)) => {
-            page.notice = Some(message);
-            page.render(status)
-        }
+            page.finish()
+        });
     }
+    let _permit = permit;
+    let (results, widget) = app
+        .search(
+            client,
+            page.query,
+            page.i2p,
+            page.category,
+            true,
+            page.number,
+        )
+        .await;
+    page.results = Some(&results);
+    page.widget = widget.as_deref();
+    let source_count = app
+        .config
+        .sources
+        .iter()
+        .filter(|source| source.supports(page.category))
+        .count();
+    let status = if page.category == Category::Maps && widget.is_some() {
+        StatusCode::OK
+    } else {
+        search_status(&results, source_count)
+    };
+    page.render(status)
+}
+
+fn stream_search(
+    shell: String,
+    results: impl Future<Output = String> + Send + 'static,
+) -> Response {
+    use futures_util::stream::{StreamExt as _, once};
+
+    let html = once(std::future::ready(Ok::<_, Infallible>(shell)))
+        .chain(once(async move { Ok(results.await) }));
+    (
+        [
+            (header::CONTENT_TYPE.as_str(), "text/html; charset=utf-8"),
+            ("x-accel-buffering", "no"),
+        ],
+        Body::from_stream(html),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -514,19 +573,16 @@ async fn api_search(
     };
     let app = Arc::clone(&*server.app.read().await);
     let sources = &app.config.sources;
-    let results = match app
-        .search(
-            payload.q.trim(),
-            app.config.require_i2p,
-            Category::Web,
-            false,
-            payload.page.unwrap_or(1),
-        )
-        .await
-    {
-        Ok((results, _)) => results,
+    let query = payload.q.trim();
+    let i2p = app.config.require_i2p;
+    let page = payload.page.unwrap_or(1);
+    let (client, _permit) = match app.prepare_search(query, i2p, Category::Web, page) {
+        Ok(prepared) => prepared,
         Err((status, message)) => return error(status, message),
     };
+    let (results, _) = app
+        .search(client, query, i2p, Category::Web, false, page)
+        .await;
     let status = search_status(&results, sources.len());
     let response = ApiResponse {
         results: results
