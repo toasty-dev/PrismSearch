@@ -16,8 +16,10 @@ use serde::Deserialize;
 use crate::{
     Server, build_app,
     config::{AiOverview, BrowserSearch, Config, DictionaryMode, FaviconMode},
+    icon::Icon,
     providers::ALL,
     same_site,
+    theme::Theme,
     view::escape,
 };
 
@@ -72,6 +74,7 @@ pub struct SettingsForm {
     #[serde(default)]
     local_ai_key_action: KeyAction,
     theme_css: String,
+    theme: Option<String>,
     i2p_proxy: String,
     #[serde(default)]
     require_i2p: bool,
@@ -108,6 +111,17 @@ impl SettingsForm {
         })
         .collect::<Result<Vec<_>, _>>()?;
         let optional = |value: String| (!value.trim().is_empty()).then(|| value.trim().to_owned());
+        let theme = match self.theme.as_deref() {
+            Some("") => None,
+            Some(value) => {
+                let theme: Theme = serde_json::from_str(value).map_err(|_| "Invalid theme.")?;
+                if !theme.valid() {
+                    return Err("Check the theme colors and size limits.");
+                }
+                Some(theme)
+            }
+            None => current.visual_theme.clone(),
+        };
         Ok(Config {
             bind: self.bind,
             sources,
@@ -128,6 +142,7 @@ impl SettingsForm {
                 current.local_ai_api_key.clone(),
             )?,
             theme_css: optional(self.theme_css),
+            visual_theme: theme,
             i2p_proxy: optional(self.i2p_proxy),
             require_i2p: self.require_i2p,
             browser_search: self.browser_search.unwrap_or(current.browser_search),
@@ -244,13 +259,13 @@ fn local_only() -> Response {
 
 fn provider_controls(config: &Config) -> String {
     let mut html = String::from(
-        r#"<section id="providers" class="settings-section"><h2>Search providers</h2><p>Provider order breaks ties between equally ranked results.</p><p>Wikipedia provides reference results.</p><fieldset class="settings-group"><legend>Provider priority</legend><div>"#,
+        r#"<section id="providers" class="settings-section"><h2>Providers</h2><p>Choose which sites to search. Higher priority breaks ties.</p><fieldset class="settings-group"><legend>Search order</legend><div data-provider-fallback>"#,
     );
     for index in 0..ALL.len() {
         let slot = index + 1;
         let _ = write!(
             html,
-            r#"<label>Priority {slot}<select name="source_{slot}"><option value="">Off</option>"#
+            r#"<label>Priority {slot}<select name="source_{slot}" title="Provider at priority {slot}"><option value="">Off</option>"#
         );
         for provider in ALL {
             let selected = if config.sources.get(index) == Some(&provider) {
@@ -267,7 +282,18 @@ fn provider_controls(config: &Config) -> String {
         }
         html.push_str("</select></label>");
     }
-    html.push_str("</div></fieldset>");
+    let _ = write!(
+        html,
+        r#"</div><div data-provider-editor hidden><ol class="provider-order" data-provider-list></ol>
+<div class="provider-add"><label>Add a provider<select data-provider-available></select></label><button class="settings-secondary" type="button" data-provider-add>{}Add</button></div>
+<p class="sr-only" role="status" data-provider-status></p>
+<template data-provider-template><li class="provider-row"><span class="provider-grip" draggable="true" aria-hidden="true" title="Drag to reorder">{}</span><span data-provider-name></span><div class="provider-actions"><button type="button" data-provider-action="up" title="Move up">{}</button><button type="button" data-provider-action="down" title="Move down">{}</button><button type="button" data-provider-action="remove" title="Remove">{}</button></div></li></template></div></fieldset>"#,
+        Icon::Add,
+        Icon::Grip,
+        Icon::Up,
+        Icon::Down,
+        Icon::Trash
+    );
     key_controls(
         &mut html,
         "Brave Search",
@@ -343,9 +369,62 @@ fn overview_controls(config: &Config) -> String {
     html
 }
 
+fn theme_controls(config: &Config) -> String {
+    let defaults = serde_json::to_string(&Theme::default()).unwrap_or_default();
+    let theme = config
+        .visual_theme
+        .as_ref()
+        .and_then(|theme| serde_json::to_string(theme).ok())
+        .unwrap_or_default();
+    let mut html = format!(
+        r#"<section id="theme" class="settings-section"><h2>Theme</h2><p>Set your colors and layout without writing CSS.</p>
+<input type="hidden" name="theme" value="{}" data-theme-default="{}">
+<noscript><p>The visual editor needs JavaScript. Your saved theme still applies.</p></noscript>
+<div class="theme-editor" hidden><div class="theme-top">
+<label>Appearance<select data-theme-key="mode"><option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option></select></label>
+<button class="settings-secondary" type="button" data-theme-reset>Restore defaults</button></div>
+<div class="theme-preview" data-theme-preview><p class="theme-preview-label">Preview</p><div><p class="theme-preview-field">Search the web</p><span class="theme-preview-button">Search</span></div><p class="theme-preview-link">Example search result</p><p class="theme-preview-muted">Preview of text, links, and controls.</p></div>
+<details class="settings-advanced"><summary>Colors <small>Customize the light and dark palettes</small></summary><div class="theme-palette"><label>Palette<select data-theme-palette><option value="dark">Dark</option><option value="light">Light</option></select></label><p>Use contrasting colors to keep text readable.</p></div><div class="theme-colors">"#,
+        escape(&theme),
+        escape(&defaults)
+    );
+    for (key, label, help) in [
+        ("background", "Page", "Main page background"),
+        ("surface", "Fields", "Search fields and cards"),
+        ("surface_soft", "Highlights", "Soft panels and hover states"),
+        ("border", "Borders", "Edges of fields and cards"),
+        ("text", "Text", "Main text on pages and fields"),
+        ("muted", "Muted text", "Descriptions and secondary text"),
+        ("accent", "Accent", "Links, buttons, and focus outlines"),
+        (
+            "accent_text",
+            "Button text",
+            "Text on accent-colored buttons",
+        ),
+    ] {
+        let _ = write!(
+            html,
+            r#"<label>{label}<input type="color" data-theme-color="{key}" title="{help}"></label>"#
+        );
+    }
+    let _ = write!(
+        html,
+        r#"</div></details><details class="settings-advanced"><summary>Type and layout <small>Fonts, text size, and spacing</small></summary><div class="theme-types">
+<label>Font<select data-theme-key="font"><option value="system">System</option><option value="serif">Serif</option><option value="mono">Monospace</option></select></label>
+<label>Text size (px)<input type="number" min="14" max="22" step="1" required data-theme-key="text_size"></label>
+<label>Corner radius (px)<input type="number" min="0" max="32" step="1" required data-theme-key="radius"></label>
+<label>Search width (rem)<input type="number" min="36" max="80" step="1" required data-theme-key="width" title="Maximum width of the search bar and Web results"></label>
+</div></details></div>
+<details class="settings-advanced"><summary>Custom CSS <small>Advanced overrides</small></summary><label>Stylesheet path<input name="theme_css" value="{}" spellcheck="false" title="Local CSS file; overrides the visual theme"></label><p>Optional local CSS file. Its rules take precedence over the visual theme.</p></details></section>"#,
+        escape(config.theme_css.as_deref().unwrap_or_default())
+    );
+    html
+}
+
 fn render(status: StatusCode, config: Option<&Config>, notice: Option<&str>) -> Response {
-    let mut html = String::from(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Settings · PrismSearch</title><link rel="icon" href="/prism.svg"><link rel="stylesheet" href="/style.css"></head><body><header class="site-header"><a class="wordmark" href="/"><img src="/prism.svg" width="24" height="24" alt=""><span>PrismSearch</span></a></header><main class="container settings-page"><h1>Settings</h1>"#,
+    let mut html = format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Settings · PrismSearch</title><link rel="icon" href="/prism.svg"><link rel="stylesheet" href="/style.css"><script src="/settings.js" defer></script></head><body><header class="site-header"><a class="wordmark" href="/"><img src="/prism.svg" width="24" height="24" alt=""><span>PrismSearch</span></a><a class="settings-link" href="/">{}Back to search</a></header><main class="container settings-page"><div class="settings-heading"><h1>Settings</h1><p>Personalize search on this instance.</p></div>"#,
+        Icon::Back
     );
     if let Some(notice) = notice {
         let _ = write!(
@@ -366,39 +445,47 @@ fn render(status: StatusCode, config: Option<&Config>, notice: Option<&str>) -> 
         let checked = |enabled| if enabled { " checked" } else { "" };
         let _ = write!(
             html,
-            r##"<form class="settings-form" action="/settings" method="post"><nav class="settings-nav" aria-label="Settings sections"><a href="#providers">Search providers</a><a href="#appearance">Appearance</a><a href="#behavior">Search behavior</a><a href="#network">Network / advanced</a></nav>{}
-<section id="appearance" class="settings-section"><h2>Appearance</h2><p>Choose the look of your search experience.</p><fieldset class="settings-group"><legend>Display</legend><div>
-<label>Site icons <select name="favicon_mode"><option value="local"{}>Private initials</option><option value="duckduckgo"{}>DuckDuckGo favicons (shares site domains)</option></select></label>
-<label>Custom CSS file <input name="theme_css" value="{}" spellcheck="false"></label></div></fieldset></section>
-<section id="behavior" class="settings-section"><h2>Search behavior</h2><p>Control results and optional features.</p><fieldset class="settings-group"><legend>Results</legend><div>
-<label>URL search <select name="browser_search" aria-describedby="browser-search-note"><option value="post_only"{}>Off</option><option value="url"{}>On</option></select></label>
-<label>Result limit <input type="number" name="result_limit" min="1" max="40" required value="{}"></label>
-<label><input type="checkbox" name="weather" value="true"{}> Weather Rich Results (sends named places to Open-Meteo)</label>
-<label><input type="checkbox" name="dictionary" value="free"{}> Dictionary Rich Results (sends single words to Free Dictionary API, Direct only)</label>
-<label><input type="checkbox" name="map_previews" value="true"{}> Interactive map previews (Open-Meteo and OpenStreetMap, Direct only)</label></div><p id="browser-search-note">Uses <code>/search?q=%s</code> for Web searches here and in your browser address bar. URL searches may appear in browser history and proxy logs.</p></fieldset>{}</section>
-<section id="network" class="settings-section"><h2>Network / advanced</h2><p>Configure connectivity and provider limits.</p><fieldset class="settings-group"><legend>Network</legend><div>
-<label>Listen address <input name="bind" required value="{}" spellcheck="false"></label>
-<label>I2P HTTP proxy <input type="url" name="i2p_proxy" value="{}" spellcheck="false"></label>
-<label><input type="checkbox" name="require_i2p" value="true"{}> Require I2P for all searches</label>
-<label>Provider timeout (seconds) <input type="number" name="timeout_seconds" min="1" max="60" required value="{}"></label>
-<label>Concurrent searches <input type="number" name="concurrent_searches" min="1" max="16" required value="{}"></label></div></fieldset></section>
-<div class="settings-actions"><button type="submit">Save settings</button><a href="/">Back to search</a></div></form>"##,
+            r##"<form class="settings-form" action="/settings" method="post"><nav class="settings-nav" aria-label="Settings sections"><p>On this page</p><a href="#providers">{}Providers</a><a href="#behavior">{}Search</a><a href="#appearance">{}Display</a><a href="#theme">{}Theme</a><a href="#overview">{}AI Overview</a><a href="#network">{}Network</a></nav><div class="settings-content">{}
+<section id="behavior" class="settings-section"><h2>Search</h2><p>Set how searches and Rich Results work.</p><fieldset class="settings-group"><legend>Results</legend><div>
+<label>Search by URL <select name="browser_search" aria-describedby="browser-search-note" title="Enable the address-bar search template"><option value="post_only"{}>Off</option><option value="url"{}>On</option></select></label>
+<label>Results per page <input type="number" name="result_limit" min="1" max="40" required value="{}" title="Number of merged results on each page"></label></div><p id="browser-search-note">Uses <code>/search?q=%s</code>. Queries may appear in browser history or proxy logs.</p></fieldset>
+<fieldset class="settings-group"><legend>Rich Results</legend><div>
+<label><input type="checkbox" name="weather" value="true"{}> <span title="Show forecasts for queries such as weather in Oslo">Weather<small>Sends place names to Open-Meteo.</small></span></label>
+<label><input type="checkbox" name="dictionary" value="free"{}> <span title="Define single words on Direct Web searches">Dictionary<small>Sends single words to Free Dictionary API.</small></span></label>
+<label><input type="checkbox" name="map_previews" value="true"{}> <span title="Show interactive maps on the Direct route">Map previews<small>Uses Open-Meteo and OpenStreetMap.</small></span></label></div></fieldset></section>
+<section id="appearance" class="settings-section"><h2>Display</h2><p>Choose what appears beside Web results.</p><fieldset class="settings-group"><legend>Site icons</legend><div>
+<label>Icon style <select name="favicon_mode" title="Use initials or fetch site favicons"><option value="local"{}>Initials</option><option value="duckduckgo"{}>Favicons</option></select></label></div><p>Favicons send public result domains to DuckDuckGo.</p></fieldset></section>
+{}
+<section id="overview" class="settings-section"><h2>AI Overview</h2><p>Choose a model for summaries you request.</p>{}</section>
+<section id="network" class="settings-section"><h2>Network</h2><p>Manage connections and limits.</p><fieldset class="settings-group"><legend>Connections</legend><div>
+<label>Listen address <input name="bind" required value="{}" spellcheck="false" title="Address and port; changes require a restart"></label>
+<label>I2P proxy <input type="url" name="i2p_proxy" value="{}" spellcheck="false" title="HTTP or HTTPS address of your I2P proxy"></label>
+<label>Timeout (seconds) <input type="number" name="timeout_seconds" min="1" max="60" required value="{}" title="Time limit for each provider request"></label>
+<label>Parallel searches <input type="number" name="concurrent_searches" min="1" max="16" required value="{}" title="Maximum number of active searches"></label>
+<label><input type="checkbox" name="require_i2p" value="true"{}> <span title="Never send searches over the Direct route">Require I2P</span></label></div></fieldset></section>
+<div class="settings-actions"><button type="submit">Save settings</button><span>Applies to this instance.</span></div></div></form>"##,
+            Icon::Layers,
+            Icon::Search,
+            Icon::Display,
+            Icon::Palette,
+            Icon::Sparkles,
+            Icon::Network,
             provider_controls(config),
-            selected_icon(FaviconMode::Local),
-            selected_icon(FaviconMode::DuckDuckGo),
-            escape(config.theme_css.as_deref().unwrap_or_default()),
             if url_search { "" } else { " selected" },
             if url_search { " selected" } else { "" },
             config.result_limit,
             checked(config.weather),
             checked(config.dictionary == DictionaryMode::Free),
             checked(config.map_previews),
+            selected_icon(FaviconMode::Local),
+            selected_icon(FaviconMode::DuckDuckGo),
+            theme_controls(config),
             overview_controls(config),
             config.bind,
             escape(config.i2p_proxy.as_deref().unwrap_or_default()),
-            checked(config.require_i2p),
             config.timeout_seconds,
-            config.concurrent_searches
+            config.concurrent_searches,
+            checked(config.require_i2p)
         );
     }
     html.push_str("</main></body></html>");

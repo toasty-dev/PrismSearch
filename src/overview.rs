@@ -15,7 +15,7 @@ use reqwest::{
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc};
 
-use crate::{favicon::public_host, providers::Hit, search::ResultItem, view::escape};
+use crate::{favicon::public_host, icon::Icon, providers::Hit, search::ResultItem, view::escape};
 
 const ENDPOINT: &str = "https://api.groq.com/openai/v1/chat/completions";
 const MODEL: &str = "openai/gpt-oss-20b";
@@ -81,7 +81,8 @@ impl Generator {
         );
         drop(pending);
         Some(format!(
-            r#"<div data-overview-ticket="{ticket}" aria-live="polite" hidden><aside class="rich-card ai-overview" aria-labelledby="overview-title"><h2 class="rich-kicker" id="overview-title">AI Overview</h2><button type="button" class="overview-request" data-overview-request>Request AI Overview</button><p class="rich-kicker" role="status" data-overview-status></p><p class="overview-draft" aria-live="off" hidden></p></aside></div>"#
+            r#"<div data-overview-ticket="{ticket}" aria-live="polite" hidden><aside class="rich-card ai-overview" aria-labelledby="overview-title"><h2 class="rich-kicker icon-label" id="overview-title">{}AI Overview</h2><button type="button" class="overview-request" data-overview-request>Request AI Overview</button><p class="rich-kicker" role="status" data-overview-status></p><p class="overview-draft" aria-live="off" hidden></p></aside></div>"#,
+            Icon::Sparkles
         ))
     }
 
@@ -334,8 +335,9 @@ fn parse(answer: &str, source_count: usize) -> Option<Vec<Point<'_>>> {
 }
 
 fn render_points(points: &[Point<'_>], sources: &[&Hit]) -> String {
-    let mut html = String::from(
-        r#"<aside class="rich-card ai-overview" aria-labelledby="overview-title"><h2 class="rich-kicker" id="overview-title">AI Overview</h2><ul>"#,
+    let mut html = format!(
+        r#"<aside class="rich-card ai-overview" aria-labelledby="overview-title"><h2 class="rich-kicker icon-label" id="overview-title">{}AI Overview</h2><ul>"#,
+        Icon::Sparkles
     );
     for point in points {
         let _ = write!(html, "<li>{} ", escape(point.text.trim()));

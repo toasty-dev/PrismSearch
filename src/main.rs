@@ -2,6 +2,7 @@ mod config;
 mod cooldown;
 mod dictionary;
 mod favicon;
+mod icon;
 mod knowledge;
 mod official;
 mod overview;
@@ -10,6 +11,7 @@ mod providers;
 mod rich;
 mod search;
 mod settings;
+mod theme;
 mod view;
 mod weather;
 mod web_transport;
@@ -228,7 +230,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let config_path = args.next();
     if config_path.as_deref().is_some_and(|arg| arg == "--help") {
         println!(
-            "Usage: prism-search [path/to/config.toml]\nDefault config: ./prism.toml if present"
+            "Usage: prism-search [path/to/config.toml]\nDefault config: {}",
+            Config::default_path().map_or_else(
+                |_| "unavailable".to_owned(),
+                |path| path.display().to_string()
+            )
         );
         return Ok(());
     }
@@ -237,7 +243,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     let config = Config::load(config_path.as_deref().map(std::path::Path::new))?;
     let listener = TcpListener::bind(config.bind).await?;
-    let path = config_path.map_or_else(|| PathBuf::from("prism.toml"), PathBuf::from);
+    let path = config_path.map_or_else(Config::default_path, |path| Ok(PathBuf::from(path)))?;
     let app = application(config, path)?;
     println!("PrismSearch listening on http://{}", listener.local_addr()?);
     axum::serve(
@@ -329,6 +335,7 @@ fn application(config: Config, config_path: PathBuf) -> Result<Router, reqwest::
         .route("/settings", get(settings::show).post(settings::save))
         .route("/rich.js", get(rich_script))
         .route("/overview.js", get(overview_script))
+        .route("/settings.js", get(settings_script))
         .route("/scroll.js", get(scroll_script))
         .route("/style.css", get(stylesheet))
         .route("/prism.svg", get(logo))
@@ -588,6 +595,9 @@ async fn stylesheet(State(server): State<Arc<Server>>) -> impl IntoResponse {
         "\n"
     )
     .to_owned();
+    if let Some(theme) = &app.config.visual_theme {
+        theme.write_css(&mut css);
+    }
     css.push_str(&app.config.custom_css);
     drop(app);
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], css)
@@ -615,6 +625,13 @@ async fn overview_script() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
         include_str!("../assets/overview.js"),
+    )
+}
+
+async fn settings_script() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../assets/settings.js"),
     )
 }
 

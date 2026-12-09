@@ -1,5 +1,7 @@
 use std::fmt::Write;
 
+use crate::icon::Icon;
+
 type Detector = fn(&str) -> Option<String>;
 
 const DETECTORS: &[Detector] = &[color, timer, conversion, calculator];
@@ -12,9 +14,9 @@ pub fn render(query: &str) -> Option<String> {
     DETECTORS.iter().find_map(|detect| detect(query))
 }
 
-fn card(title: &str, content: &str) -> String {
+fn card(icon: Icon, title: &str, content: &str) -> String {
     format!(
-        "<section class=\"rich-card\"><p class=\"rich-kicker\">Rich Result</p><h2>{title}</h2>{content}</section>"
+        "<section class=\"rich-card\"><p class=\"rich-kicker\">Rich Result</p><h2 class=\"icon-label\">{icon}{title}</h2>{content}</section>"
     )
 }
 
@@ -42,6 +44,7 @@ fn color(query: &str) -> Option<String> {
         }
     };
     Some(card(
+        Icon::Palette,
         "Color picker",
         &format!(
             "<div data-rich-color><label>Choose color <input type=\"color\" value=\"{value}\"></label><label>Hex <input data-color-hex value=\"{value}\" maxlength=\"7\" spellcheck=\"false\"></label><p class=\"rich-value\">{value}</p><p data-color-rgb></p><p role=\"status\" data-color-status></p></div>"
@@ -70,6 +73,7 @@ fn timer(query: &str) -> Option<String> {
         return None;
     }
     Some(card(
+        Icon::Clock,
         "Timer",
         &format!(
             "<div data-rich-timer=\"{seconds}\"><label>Duration (seconds) <input data-timer-duration type=\"number\" min=\"1\" max=\"604800\" step=\"1\" value=\"{seconds}\"></label><p class=\"rich-value\" aria-live=\"off\">{}</p><p role=\"status\" data-timer-status></p><div class=\"rich-actions\"><button type=\"button\" data-timer-start>Start</button><button type=\"button\" data-timer-pause>Pause</button><button type=\"button\" data-timer-reset>Reset</button></div></div>",
@@ -178,6 +182,7 @@ fn conversion(query: &str) -> Option<String> {
         })
     };
     Some(card(
+        Icon::Convert,
         "Unit conversion",
         &format!(
             "<div data-rich-conversion><label>Amount <input data-conversion-amount type=\"number\" step=\"any\" value=\"{number}\"></label><label>From <select data-conversion-from>{}</select></label><label>To <select data-conversion-to>{}</select></label><label><input data-conversion-difference type=\"checkbox\" {}> Difference</label><p class=\"rich-value\">{} {target}</p><p role=\"status\" data-conversion-status></p></div>",
@@ -305,6 +310,7 @@ fn calculator(query: &str) -> Option<String> {
         return None;
     }
     Some(card(
+        Icon::Calculator,
         "Calculator",
         &format!(
             "<div data-rich-calculator><label>Expression <input data-calc-expression value=\"{query}\" maxlength=\"256\" inputmode=\"decimal\"></label><p class=\"rich-value\">{}</p><p role=\"status\" data-calc-status></p><div class=\"rich-keypad\">{}</div><button type=\"button\" data-calc-use>Use result</button></div>",

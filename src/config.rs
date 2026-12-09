@@ -3,15 +3,17 @@ use std::{
     io::{self, Read, Write},
     net::SocketAddr,
     num::NonZeroU16,
-    os::unix::fs::MetadataExt as _,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use reqwest::{Url, header::HeaderValue};
 use serde::{Deserialize, Serialize};
 
-use crate::providers::{DEFAULT_PROVIDERS, Provider};
+use crate::{
+    providers::{DEFAULT_PROVIDERS, Provider},
+    theme::Theme,
+};
 
 #[derive(Deserialize, Serialize, Default, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -59,6 +61,7 @@ pub struct Config {
     pub local_ai_model: Option<String>,
     pub local_ai_api_key: Option<String>,
     pub theme_css: Option<String>,
+    pub visual_theme: Option<Theme>,
     pub i2p_proxy: Option<String>,
     pub require_i2p: bool,
     pub browser_search: BrowserSearch,
@@ -85,6 +88,7 @@ impl Default for Config {
             local_ai_model: None,
             local_ai_api_key: None,
             theme_css: None,
+            visual_theme: None,
             i2p_proxy: None,
             require_i2p: false,
             browser_search: BrowserSearch::PostOnly,
@@ -101,9 +105,20 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn default_path() -> io::Result<PathBuf> {
+        if cfg!(windows) {
+            let base = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .ok_or_else(|| io::Error::other("LOCALAPPDATA must be an absolute path"))?;
+            return Ok(base.join("PrismSearch").join("prism.toml"));
+        }
+        Ok(PathBuf::from("prism.toml"))
+    }
+
     pub fn load(path: Option<&Path>) -> io::Result<Self> {
-        let file = path.unwrap_or_else(|| Path::new("prism.toml"));
-        let text = match fs::read_to_string(file) {
+        let file = path.map_or_else(Self::default_path, |path| Ok(path.to_path_buf()))?;
+        let text = match fs::read_to_string(&file) {
             Ok(text) => text,
             Err(error) if path.is_none() && error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Self::default());
@@ -116,7 +131,7 @@ impl Config {
             }
         };
         let mut config = Self::parse(&text)?;
-        config.load_css(file)?;
+        config.load_css(&file)?;
         Ok(config)
     }
 
@@ -127,45 +142,71 @@ impl Config {
             let css = fs::canonicalize(css)?;
             let metadata = fs::metadata(&css)?;
             // This file is served publicly. Never publish the configuration as CSS.
-            if css.extension().is_none_or(|ext| ext != "css")
-                || !metadata.is_file()
-                || fs::metadata(file).is_ok_and(|config| {
-                    (config.dev(), config.ino()) == (metadata.dev(), metadata.ino())
-                })
-            {
-                return Err(invalid(
-                    "theme_css must refer to a separate regular .css file",
-                ));
+            let invalid_css = || invalid("theme_css must refer to a separate regular .css file");
+            if css.extension().is_none_or(|ext| ext != "css") || !metadata.is_file() {
+                return Err(invalid_css());
             }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                if fs::metadata(file).is_ok_and(|config| {
+                    (config.dev(), config.ino()) == (metadata.dev(), metadata.ino())
+                }) {
+                    return Err(invalid_css());
+                }
+            }
+            let mut stylesheet = String::new();
             File::open(css)?
                 .take(65_537)
-                .read_to_string(&mut self.custom_css)?;
-            if self.custom_css.len() > 65_536 {
+                .read_to_string(&mut stylesheet)?;
+            if stylesheet.len() > 65_536 {
                 return Err(invalid("theme_css exceeds 64 KiB"));
             }
+            #[cfg(not(unix))]
+            match File::open(file) {
+                Ok(config) => {
+                    // Stable Windows Rust does not expose file IDs, so reject identical content as well as aliases.
+                    let mut contents = Vec::new();
+                    config.take(65_537).read_to_end(&mut contents)?;
+                    if contents == stylesheet.as_bytes() {
+                        return Err(invalid_css());
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            self.custom_css = stylesheet;
         }
         Ok(())
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        use std::os::unix::fs::OpenOptionsExt as _;
         static SERIAL: AtomicU64 = AtomicU64::new(0);
         let text = toml::to_string(self).map_err(io::Error::other)?;
+        if cfg!(windows)
+            && Self::default_path().is_ok_and(|default| path == default)
+            && let Some(parent) = path.parent()
+        {
+            fs::create_dir_all(parent)?;
+        }
         let temp = path.with_extension(format!(
             "toml.{}.{}.tmp",
             std::process::id(),
             SERIAL.fetch_add(1, Ordering::Relaxed)
         ));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)?;
-        let result = (|| {
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            fs::rename(&temp, path)
-        })();
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
+        let result = file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.sync_all());
+        drop(file);
+        let result = result.and_then(|()| fs::rename(&temp, path));
         if result.is_err() {
             let _ = fs::remove_file(temp);
         }
@@ -203,6 +244,13 @@ impl Config {
     }
 
     pub fn validate(&self) -> io::Result<()> {
+        if self
+            .visual_theme
+            .as_ref()
+            .is_some_and(|theme| !theme.valid())
+        {
+            return Err(invalid("Invalid visual_theme colors or dimensions."));
+        }
         if self
             .brave_search_api_key
             .as_deref()

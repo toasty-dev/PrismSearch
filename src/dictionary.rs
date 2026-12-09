@@ -3,7 +3,7 @@ use std::time::Duration;
 use reqwest::{Client, Url};
 use serde::Deserialize;
 
-use crate::{search::read_bounded_response, view::escape};
+use crate::{icon::Icon, search::read_bounded_response, view::escape};
 
 const ENDPOINT: &str = "https://api.dictionaryapi.dev/api/v2/entries/en/";
 
@@ -67,7 +67,8 @@ fn format_card(word: &str, body: &[u8]) -> Option<String> {
         .join(word)
         .ok()?;
     Some(format!(
-        r#"<section class="rich-card dictionary-card"><p class="rich-kicker">Dictionary</p><h2>{}</h2><p class="rich-kicker">{}</p><p>{}</p><p class="rich-actions"><a href="{}" rel="noreferrer">Wiktionary</a><a href="https://dictionaryapi.dev/" rel="noreferrer">Free Dictionary API</a><a href="https://creativecommons.org/licenses/by-sa/3.0/" rel="noreferrer">CC BY-SA 3.0</a></p></section>"#,
+        r#"<section class="rich-card dictionary-card"><p class="rich-kicker icon-label">{}Dictionary</p><h2>{}</h2><p class="rich-kicker">{}</p><p>{}</p><p class="rich-actions"><a href="{}" rel="noreferrer">Wiktionary</a><a href="https://dictionaryapi.dev/" rel="noreferrer">Free Dictionary API</a><a href="https://creativecommons.org/licenses/by-sa/3.0/" rel="noreferrer">CC BY-SA 3.0</a></p></section>"#,
+        Icon::Book,
         escape(word),
         escape(part),
         escape(definition),
