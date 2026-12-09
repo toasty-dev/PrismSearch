@@ -4,7 +4,7 @@ use percent_encoding::percent_decode_str;
 use reqwest::{Client, Url};
 use serde_json::Value;
 
-use crate::{preview, providers::Hit, search::read_response, view::escape};
+use crate::{icon::Icon, preview, providers::Hit, search::read_response, view::escape};
 
 const WIKI_HOST: &str = "en.wikipedia.org";
 const WIKI_API: &str = "https://en.wikipedia.org/w/api.php";
@@ -194,7 +194,8 @@ fn format_card(
         )
     });
     Some(format!(
-        r#"<section class="rich-card knowledge-card"><p class="rich-kicker">Wikipedia</p><h2>{}</h2>{dates}<div class="knowledge-content"><p>{}{ellipsis}</p>{photo}</div><p class="rich-actions"><a href="{}" rel="noreferrer">Read on Wikipedia</a><a href="https://creativecommons.org/licenses/by-sa/4.0/" rel="noreferrer">CC BY-SA 4.0</a></p></section>"#,
+        r#"<section class="rich-card knowledge-card"><p class="rich-kicker icon-label">{}Wikipedia</p><h2>{}</h2>{dates}<div class="knowledge-content"><p>{}{ellipsis}</p>{photo}</div><p class="rich-actions"><a href="{}" rel="noreferrer">Read on Wikipedia</a><a href="https://creativecommons.org/licenses/by-sa/4.0/" rel="noreferrer">CC BY-SA 4.0</a></p></section>"#,
+        Icon::Book,
         escape(heading),
         escape(excerpt),
         escape(source.as_str())
