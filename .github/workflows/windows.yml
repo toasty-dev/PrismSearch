@@ -15,10 +15,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.ref || github.ref }}
           persist-credentials: false
       - name: Build with MSVC
-        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+        env:
+          EXPECTED_CHECKOUT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:EXPECTED_CHECKOUT) { throw 'Checkout no longer matches the requested commit' }
+          cargo build --release --locked --target x86_64-pc-windows-msvc
       - name: Smoke test startup and Settings saves
         run: |
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'prism-search-smoke'
