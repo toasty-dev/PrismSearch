@@ -5,9 +5,12 @@
   <p><a href="#linux-setup">Linux</a> · <a href="#windows-setup">Windows</a> · <a href="#showcase">Showcase</a> · <a href="#privacy">Privacy</a></p>
 </div>
 
+# AI USAGE DISCLAIMER
+This was a blow off project that i made for personal usage originally thus extreme AI usage. I did not care too much about this project beyond being usable and replacing SearXNG with something prettier and a bit more feature dense. Its pretty decent for what it is and does give me pretty good search results while looking okay so it gets the job done. This is like literally the only thing that hasn't been done by Chatgpt 6.2 Sol is this little notice, i didn't intend to publish this originally.
+
 ## Showcase
 
-| Search home | Merged Web results |
+| Search home | Results |
 | --- | --- |
 | [![Search home with a search field](docs/showcase/home.png)](docs/showcase/home.png) | [![Web results with source attribution and a calculator Rich Result](docs/showcase/results.png)](docs/showcase/results.png) |
 | **Image search** | **Settings and theme editor** |
@@ -128,9 +131,6 @@ cargo build --release --locked
 ```
 
 Report issues with the affected provider, category, and error. Omit private queries and keys. The local test suite is not included in the public checkout.
-
-# AI USAGE DISCLAIMER
-This was a blow off project that i made for personal usage originally thus extreme AI usage. I did not care too much about this project beyond being usable and replacing SearXNG with something prettier and a bit more feature dense. Its pretty decent for what it is and does give me pretty good search results while looking okay so it gets the job done. This is like literally the only thing that hasn't been done by Chatgpt 6.2 Sol is this little notice, i didn't intend to publish this originally.
 
 ### Star history
 
