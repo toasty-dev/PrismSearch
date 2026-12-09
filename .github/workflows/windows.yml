@@ -13,7 +13,16 @@ jobs:
   native:
     runs-on: windows-latest
     steps:
+      - name: Select repository object format
+        id: git-format
+        env:
+          EXPECTED_CHECKOUT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $format = if ($env:EXPECTED_CHECKOUT.Length -eq 64) { 'sha256' } else { 'sha1' }
+          "value=$format" >> $env:GITHUB_OUTPUT
       - uses: actions/checkout@v5
+        env:
+          GIT_DEFAULT_HASH: ${{ steps.git-format.outputs.value }}
         with:
           repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
           ref: ${{ github.event.pull_request.head.ref || github.ref }}
