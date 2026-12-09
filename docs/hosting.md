@@ -19,6 +19,7 @@ Start with the [setup guide](../README.md). You can run without a config file; t
 | `require_i2p` | `false` | Force all upstream requests through the configured proxy. |
 | `weather` | `false` | Enable weather Rich Results for named places using Open-Meteo. |
 | `dictionary` | `"off"` | Set `"free"` to enable definitions for single words using the Free Dictionary API, Direct only. |
+| `rich_results` | Local tools, Wikipedia, and the AI Overview button enabled | Disable individual widgets in **Settings → Rich Results**, or set `rich_results.wikipedia`, `rich_results.overview`, or a key under `rich_results.tools` (`calculator`, `conversion`, `timer`, `color`) to `false`. The AI Overview button still needs a configured model. |
 | `map_previews` | `false` | Enable interactive place previews using Open-Meteo and OpenStreetMap, Direct only. |
 
 ## Search over I2P
