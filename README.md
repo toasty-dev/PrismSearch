@@ -48,7 +48,7 @@ See [hosting and configuration](docs/hosting.md) to run at login with systemd or
 
 ## Windows setup
 
-No WSL or OpenSSL installation is required. For **Windows x64**, sign in to GitHub and open a successful `main` run of the [Windows workflow](https://github.com/toasty-dev/PrismSearch/actions/workflows/windows.yml). If the artifact is available, download **prism-search-windows-x64**, extract the ZIP, open PowerShell in the extracted folder, and run:
+For **Windows x64**, sign in to GitHub and open a successful `main` run of the [Windows workflow](https://github.com/toasty-dev/PrismSearch/actions/workflows/windows.yml). Download **prism-search-windows-x64**, extract the ZIP, open PowerShell in the extracted folder, and run:
 
 ```powershell
 .\prism-search.exe
