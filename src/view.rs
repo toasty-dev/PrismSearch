@@ -42,12 +42,30 @@ impl<'a> Page<'a> {
     }
 
     fn html(&self) -> String {
+        let mut html = self.opening(self.results.is_some());
+        self.write_finish(&mut html);
+        html
+    }
+
+    pub fn loading(&self) -> String {
+        let mut html = self.opening(true);
+        html.push_str(r#"<p class="search-loading" role="status">Searching…</p>"#);
+        html
+    }
+
+    pub fn finish(&self) -> String {
+        let mut html = String::new();
+        self.write_finish(&mut html);
+        html
+    }
+
+    fn opening(&self, is_search: bool) -> String {
         let (route, route_class, route_icon) = if self.i2p {
             ("I2P", " route-label--i2p", Icon::Network)
         } else {
             ("Direct", "", Icon::Direct)
         };
-        let is_home = self.results.is_none();
+        let is_home = !is_search;
         let mut html = String::from(
             r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -63,7 +81,11 @@ impl<'a> Page<'a> {
         if is_home {
             html.push_str(r#"<div class="hero"><img class="hero-mark" src="/prism.svg" width="52" height="52" alt=""><h1>PrismSearch</h1><p class="lede">Search across multiple sources.</p></div>"#);
         }
-        self.form(&mut html);
+        self.form(&mut html, is_search);
+        html
+    }
+
+    fn write_finish(&self, html: &mut String) {
         if let Some(notice) = self.notice {
             let _ = write!(
                 html,
@@ -72,13 +94,12 @@ impl<'a> Page<'a> {
             );
         }
         if let Some(results) = self.results {
-            self.show_results(&mut html, results);
+            self.show_results(html, results);
         }
         html.push_str(r#"</main><footer class="site-footer">No cookies or server-side search history. Selected sources receive your query.</footer></body></html>"#);
-        html
     }
 
-    fn form(&self, html: &mut String) {
+    fn form(&self, html: &mut String, is_search: bool) {
         let method =
             if self.config.browser_search == BrowserSearch::Url && self.category == Category::Web {
                 "get"
@@ -103,7 +124,7 @@ impl<'a> Page<'a> {
         if self.config.ai_overview == AiOverview::Groq && !self.config.require_i2p {
             html.push_str(r#"<p class="search-options">AI Overview can send Direct Web queries and result excerpts to Groq.</p>"#);
         }
-        if self.results.is_some() {
+        if is_search {
             if method == "post" {
                 let _ = write!(
                     html,
