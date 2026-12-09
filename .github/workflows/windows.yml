@@ -1,0 +1,58 @@
+name: Windows
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build with MSVC
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - name: Smoke test startup and Settings saves
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'prism-search-smoke'
+          $exe = 'target/x86_64-pc-windows-msvc/release/prism-search.exe'
+          $server = Start-Process -FilePath $exe -PassThru
+          $origin = 'http://127.0.0.1:8080'
+          try {
+            $ready = $false
+            for ($attempt = 0; $attempt -lt 20; $attempt++) {
+              if ($server.HasExited) { throw "PrismSearch exited with $($server.ExitCode)" }
+              try {
+                $response = Invoke-WebRequest -Uri "$origin/healthz" -NoProxy -TimeoutSec 2
+                if ($response.StatusCode -eq 200) { $ready = $true; break }
+              } catch {
+                Start-Sleep -Milliseconds 250
+              }
+            }
+            if (!$ready) { throw 'PrismSearch did not respond on /healthz' }
+            $form = @{
+              bind = '127.0.0.1:8080'; source_1 = 'bing'; source_2 = ''; source_3 = ''; source_4 = ''
+              theme_css = ''; i2p_proxy = ''; result_limit = '23'; timeout_seconds = '7'; concurrent_searches = '2'
+            }
+            $config = Join-Path $env:LOCALAPPDATA 'PrismSearch/prism.toml'
+            foreach ($limit in ('23', '24')) {
+              $form.result_limit = $limit
+              $response = Invoke-WebRequest -Uri "$origin/settings" -NoProxy -Method Post `
+                -Headers @{ Origin = $origin } -ContentType 'application/x-www-form-urlencoded' -Body $form
+              if ($response.Content -notmatch 'Settings saved\.' -or (Get-Content -Raw $config) -notmatch "result_limit = $limit") {
+                throw 'Settings did not persist to the expected Windows config path'
+              }
+            }
+          } finally {
+            if (!$server.HasExited) { Stop-Process -Id $server.Id }
+          }
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: prism-search-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/prism-search.exe
+          if-no-files-found: error

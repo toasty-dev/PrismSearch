@@ -5,6 +5,8 @@ use reqwest::Client;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::icon::Icon;
+
 const MAX_BODY: usize = 64 * 1024;
 
 #[derive(Deserialize)]
@@ -292,13 +294,15 @@ fn card(place: &str, result: Option<(Location, Forecast)>) -> String {
             }
             let chart = hourly_chart(&forecast);
             format!(
-                r#"<section class="rich-card weather-card"><h2>Weather in {name}{country}</h2><div class="weather-current"><span class="weather-icon" aria-hidden="true">{icon}</span><p><strong>{:.1} °C</strong><br>{}</p></div><p class="weather-details">{details}</p>{chart}<p>Source: <a href="https://open-meteo.com/" rel="noreferrer">Open-Meteo</a></p></section>"#,
+                r#"<section class="rich-card weather-card"><h2 class="icon-label">{}Weather in {name}{country}</h2><div class="weather-current"><span class="weather-icon" aria-hidden="true">{icon}</span><p><strong>{:.1} °C</strong><br>{}</p></div><p class="weather-details">{details}</p>{chart}<p>Source: <a href="https://open-meteo.com/" rel="noreferrer">Open-Meteo</a></p></section>"#,
+                Icon::Cloud,
                 current.temperature_2m,
                 condition(current.weather_code)
             )
         }
         None => format!(
-            r#"<section class="rich-card"><h2>Weather in {}</h2><p>Weather unavailable.</p><p>Source: <a href="https://open-meteo.com/" rel="noreferrer">Open-Meteo</a></p></section>"#,
+            r#"<section class="rich-card"><h2 class="icon-label">{}Weather in {}</h2><p>Weather unavailable.</p><p>Source: <a href="https://open-meteo.com/" rel="noreferrer">Open-Meteo</a></p></section>"#,
+            Icon::Cloud,
             escape(place)
         ),
     }
@@ -348,7 +352,8 @@ fn map_card(location: &Location) -> Option<String> {
     let country = escape(location.country.as_deref().unwrap_or_default());
     let url = escape(url.as_str());
     Some(format!(
-        r#"<section class="rich-card map-card"><p class="rich-kicker">Map preview</p><h2>{name}</h2><p class="result-host">{country}</p><iframe title="Map of {name}" loading="lazy" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer" src="{url}"></iframe><p class="rich-actions"><a href="{full_map}" rel="noreferrer">Open full map on OpenStreetMap</a></p><p class="result-host">Place data: Open-Meteo</p></section>"#
+        r#"<section class="rich-card map-card"><p class="rich-kicker icon-label">{}Map preview</p><h2>{name}</h2><p class="result-host">{country}</p><iframe title="Map of {name}" loading="lazy" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer" src="{url}"></iframe><p class="rich-actions"><a href="{full_map}" rel="noreferrer">Open full map on OpenStreetMap</a></p><p class="result-host">Place data: Open-Meteo</p></section>"#,
+        Icon::Map
     ))
 }
 

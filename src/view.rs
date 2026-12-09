@@ -7,6 +7,7 @@ use axum::{
 
 use crate::{
     config::{AiOverview, BrowserSearch, Config},
+    icon::Icon,
     providers::Category,
     search::{self, ResultItem, Results},
 };
@@ -41,7 +42,11 @@ impl<'a> Page<'a> {
     }
 
     fn html(&self) -> String {
-        let route = if self.i2p { "I2P" } else { "Direct" };
+        let (route, route_class, route_icon) = if self.i2p {
+            ("I2P", " route-label--i2p", Icon::Network)
+        } else {
+            ("Direct", "", Icon::Direct)
+        };
         let is_home = self.results.is_none();
         let mut html = String::from(
             r#"<!doctype html>
@@ -52,7 +57,8 @@ impl<'a> Page<'a> {
         let layout = if is_home { "home" } else { "results-page" };
         let _ = write!(
             html,
-            r#"<div class="header-actions"><a class="settings-link" href="/settings">Settings</a><span class="route-label"><span class="sr-only">Search route: </span>{route}</span></div></header><main class="container {layout}">"#
+            r#"<div class="header-actions"><span class="route-label{route_class}">{route_icon}<span class="sr-only">Search route: </span>{route}</span><a class="settings-link settings-gear" href="/settings" aria-label="Settings" title="Settings">{}</a></div></header><main class="container {layout}">"#,
+            Icon::Gear
         );
         if is_home {
             html.push_str(r#"<div class="hero"><img class="hero-mark" src="/prism.svg" width="52" height="52" alt=""><h1>PrismSearch</h1><p class="lede">Search across multiple sources.</p></div>"#);
@@ -82,7 +88,8 @@ impl<'a> Page<'a> {
         let _ = write!(
             html,
             r#"<form class="search-form" role="search" action="/search" method="{method}" autocomplete="off">
-<div class="search-bar"><label class="sr-only" for="query">Search the web</label><input type="search" id="query" name="q" maxlength="300" required placeholder="Search the web" value="{}"><button type="submit"><svg class="search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>Search</button></div>"#,
+<div class="search-bar">{}<label class="sr-only" for="query">Search the web</label><input type="search" id="query" name="q" maxlength="300" required placeholder="Search the web" value="{}"><button type="submit">Search</button></div>"#,
+            Icon::Search,
             escape(self.query)
         );
         if self.config.i2p_proxy.is_some() && !self.config.require_i2p {
@@ -113,9 +120,17 @@ impl<'a> Page<'a> {
                 } else {
                     ""
                 };
+                let icon = match category {
+                    Category::Web => Icon::Globe,
+                    Category::Images => Icon::Image,
+                    Category::Videos => Icon::Video,
+                    Category::News => Icon::News,
+                    Category::Shopping => Icon::Shopping,
+                    Category::Maps => Icon::Map,
+                };
                 let _ = write!(
                     html,
-                    r#"<button type="submit" formmethod="post" name="category" value="{}"{current}>{}</button>"#,
+                    r#"<button type="submit" formmethod="post" name="category" value="{}"{current}>{icon}{}</button>"#,
                     category.id(),
                     category.label()
                 );
