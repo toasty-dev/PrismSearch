@@ -1,5 +1,6 @@
 use std::fmt::{self, Display, Formatter};
 
+#[derive(Clone, Copy)]
 pub enum Icon {
     Add,
     Back,
