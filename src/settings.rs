@@ -17,7 +17,7 @@ use crate::{
     Server, build_app,
     config::{AiOverview, BrowserSearch, Config, DictionaryMode, FaviconMode, RichResults},
     icon::Icon,
-    providers::ALL,
+    providers::{ALL, Provider},
     same_site,
     theme::Theme,
     view::escape,
@@ -72,6 +72,12 @@ pub struct SettingsForm {
     source_5: String,
     #[serde(default)]
     source_6: String,
+    limit_duckduckgo: Option<String>,
+    limit_bing: Option<String>,
+    limit_startpage: Option<String>,
+    limit_yahoo: Option<String>,
+    limit_brave: Option<String>,
+    limit_wikipedia: Option<String>,
     #[serde(default)]
     brave_search_api_key: String,
     #[serde(default)]
@@ -137,6 +143,28 @@ impl SettingsForm {
                 .ok_or("Unknown search source.")
         })
         .collect::<Result<Vec<_>, _>>()?;
+        let mut provider_limits = current.provider_limits.clone();
+        for (provider, value) in [
+            (Provider::DuckDuckGo, self.limit_duckduckgo),
+            (Provider::Bing, self.limit_bing),
+            (Provider::Startpage, self.limit_startpage),
+            (Provider::Yahoo, self.limit_yahoo),
+            (Provider::Brave, self.limit_brave),
+            (Provider::Wikipedia, self.limit_wikipedia),
+        ] {
+            if let Some(value) = value {
+                if value.is_empty() {
+                    provider_limits.remove(&provider);
+                } else {
+                    let count = value
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|count| (1..=40).contains(count))
+                        .ok_or("Enter a Web result limit from 1 to 40, or leave it blank.")?;
+                    provider_limits.insert(provider, count);
+                }
+            }
+        }
         let optional = |value: String| (!value.trim().is_empty()).then(|| value.trim().to_owned());
         let theme = match self.theme.as_deref() {
             Some("") => None,
@@ -152,6 +180,7 @@ impl SettingsForm {
         Ok(Config {
             bind: self.bind,
             sources,
+            provider_limits,
             brave_search_api_key: self.brave_key_action.apply(
                 optional(self.brave_search_api_key),
                 current.brave_search_api_key.clone(),
@@ -303,7 +332,7 @@ fn local_only() -> Response {
 
 fn provider_controls(config: &Config) -> String {
     let mut html = String::from(
-        r#"<section id="providers" class="settings-section"><h2>Providers</h2><p>Choose which sites to search. Higher priority breaks ties.</p><fieldset class="settings-group"><legend>Search order</legend><div data-provider-fallback>"#,
+        r#"<section id="providers" class="settings-section"><h2>Providers</h2><p>Choose which sites to search. Higher priority breaks ties. Web result limits apply per page; blank uses the default.</p><fieldset class="settings-group"><legend>Search order</legend><div data-provider-fallback>"#,
     );
     for index in 0..ALL.len() {
         let slot = index + 1;
@@ -325,6 +354,20 @@ fn provider_controls(config: &Config) -> String {
             );
         }
         html.push_str("</select></label>");
+    }
+    html.push_str("</div><div data-provider-limit-pool>");
+    for provider in ALL {
+        let value = config
+            .provider_limits
+            .get(&provider)
+            .map_or_else(String::new, usize::to_string);
+        let _ = write!(
+            html,
+            r#"<label data-provider-limit="{}"><span class="provider-limit-name">{} Web results</span><input type="number" name="limit_{}" min="1" max="40" placeholder="Auto" value="{value}"></label>"#,
+            provider.id(),
+            provider.label(),
+            provider.id()
+        );
     }
     let _ = write!(
         html,

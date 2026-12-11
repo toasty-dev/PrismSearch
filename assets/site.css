@@ -31,6 +31,9 @@ a:hover { text-decoration-thickness: 2px; }
 button, input, select { font: inherit; }
 button, select, input[type="checkbox"] { cursor: pointer; }
 input[type="checkbox"] { accent-color: var(--accent); width: 1.1rem; height: 1.1rem; flex: none; }
+input[type="number"] { appearance: textfield; }
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 
 .site-header, .container, .site-footer {
   width: calc(100% - 2 * var(--page-gutter));

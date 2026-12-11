@@ -13,6 +13,7 @@ Start with the [setup guide](../README.md). You can run without a config file; t
 | `theme_css` | Unset | Local `.css` file loaded after the visual theme; relative paths resolve beside the config. |
 | `browser_search` | `"post_only"` | Set `"url"` to allow `/search?q=%s` for browser address bars. |
 | `result_limit` | `24` | Merged results per search (1–40). |
+| `provider_limits` | Provider defaults | Optional Web results per provider per page, such as `provider_limits = { bing = 10, duckduckgo = 5, startpage = 2 }`. Counts must be 1–40 and are capped by the provider. `result_limit` still caps the merged page. |
 | `timeout_seconds` | `7` | Deadline per upstream request (1–60 seconds). |
 | `concurrent_searches` | `2` | Active searches per process (1–16); excess searches get a busy response instead of queuing. |
 | `i2p_proxy` | Unset | HTTP(S) proxy URL for the I2P route. |

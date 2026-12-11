@@ -18,6 +18,8 @@
   const slots = [...fallback.querySelectorAll('select')];
   const names = new Map([...slots[0].options].filter(option => option.value)
     .map(option => [option.value, option.textContent]));
+  const pool = document.querySelector('[data-provider-limit-pool]');
+  const limits = new Map([...pool.children].map(label => [label.dataset.providerLimit, label]));
   const order = slots.map(slot => slot.value).filter(Boolean);
   const list = editor.querySelector('[data-provider-list]');
   const available = editor.querySelector('[data-provider-available]');
@@ -28,10 +30,15 @@
 
   const render = () => {
     for (const [index, slot] of slots.entries()) slot.value = order[index] || '';
+    for (const [id, label] of limits) {
+      label.querySelector('input').disabled = !order.includes(id);
+      pool.append(label);
+    }
     list.replaceChildren(...order.map((id, index) => {
       const row = template.content.firstElementChild.cloneNode(true);
       row.dataset.providerId = id;
       row.querySelector('[data-provider-name]').textContent = names.get(id);
+      row.insertBefore(limits.get(id), row.querySelector('.provider-actions'));
       for (const [action, label, disabled] of [
         ['up', 'Move up', index === 0],
         ['down', 'Move down', index === order.length - 1],
@@ -115,6 +122,7 @@
   });
   render();
   fallback.hidden = true;
+  pool.hidden = true;
   editor.hidden = false;
 })();
 

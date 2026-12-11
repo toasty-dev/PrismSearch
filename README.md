@@ -73,7 +73,7 @@ cargo build --release --locked
 
 - **Web:** DuckDuckGo, Bing, Startpage, and Yahoo are on by default. Results are deduplicated and ranked by provider agreement and text relevance. Optional sources: Wikipedia (no key) and [Brave Search](https://brave.com/search/api/) (`BRAVE_SEARCH_API_KEY` or a key in **Settings → Providers**).
 - **Other categories:** Images and Videos preserve thumbnail aspect ratios. Images, Videos, News, and Shopping show Bing cards. Web, Images, Videos, and News support scrolling or **Load more**, up to 20 pages.
-- **Provider access:** Some sources use public HTML and can rate-limit or fail. The first Direct Web page opens while providers are still searching, then fills in the ranked results. Once enough distinct results arrive, slow sources can be skipped.
+- **Provider access:** Some sources use public HTML and can rate-limit or fail. Set optional Web result limits per provider under **Settings → Providers**; the same limits apply to each page. API sources receive the requested count up to their limits. HTML sources are capped locally, so a lower count does not send fewer requests. The first Direct Web page opens while providers are still searching, then fills in the ranked results. Once enough distinct results arrive, slow sources can be skipped.
 - **Address bar:** Turn on **Search by URL** under **Settings → Search**, then add `http://127.0.0.1:8080/search?q=%s` as a custom engine. URL searches can appear in browser history or proxy logs. Other categories, pagination, and MCP still use POST.
 
 ### Rich Results
