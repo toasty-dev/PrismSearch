@@ -2,6 +2,11 @@
   <img src="assets/prism.svg" width="80" height="80" alt="">
   <h1>PrismSearch</h1>
   <p>Self-hosted metasearch. Multiple sources, one search.</p>
+  <p>
+    <a href="https://github.com/toasty-dev/PrismSearch/releases/latest"><img src="https://img.shields.io/github/v/release/toasty-dev/PrismSearch?color=6e56cf" alt="Latest PrismSearch release"></a>
+    <a href="https://github.com/toasty-dev/PrismSearch/actions/workflows/windows.yml"><img src="https://img.shields.io/github/actions/workflow/status/toasty-dev/PrismSearch/windows.yml?branch=main&amp;label=Windows%20build" alt="Windows build status"></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust-9e3921?logo=rust" alt="Written in Rust"></a>
+  </p>
   <p><a href="#linux-setup">Linux</a> · <a href="#windows-setup">Windows</a> · <a href="#showcase">Showcase</a> · <a href="#privacy">Privacy</a></p>
 </div>
 
