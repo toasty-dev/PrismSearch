@@ -221,6 +221,7 @@ impl App {
         let backends = search::Backends {
             client,
             brave_key: self.brave_key.as_ref(),
+            provider_limits: &self.config.provider_limits,
         };
         let fast = browser_view && !i2p && search.category == Category::Web && search.page == 1;
         let mut results = search::run(&backends, &active, search, fast).await;

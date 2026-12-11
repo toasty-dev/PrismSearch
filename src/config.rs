@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{self, Read, Write},
     net::SocketAddr,
@@ -73,6 +74,8 @@ impl Default for RichResults {
 pub struct Config {
     pub bind: SocketAddr,
     pub sources: Vec<Provider>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_limits: BTreeMap<Provider, usize>,
     pub brave_search_api_key: Option<String>,
     pub groq_api_key: Option<String>,
     pub ai_overview: AiOverview,
@@ -101,6 +104,7 @@ impl Default for Config {
         Self {
             bind: SocketAddr::from(([127, 0, 0, 1], 8080)),
             sources: DEFAULT_PROVIDERS.to_vec(),
+            provider_limits: BTreeMap::new(),
             brave_search_api_key: None,
             groq_api_key: None,
             ai_overview: AiOverview::Off,
@@ -313,6 +317,13 @@ impl Config {
             return Err(invalid(
                 "sources must contain at least one provider and no duplicates",
             ));
+        }
+        if self
+            .provider_limits
+            .values()
+            .any(|count| !(1..=40).contains(count))
+        {
+            return Err(invalid("provider_limits must be 1–40"));
         }
         if !(1..=40).contains(&self.result_limit)
             || !(1..=60).contains(&self.timeout_seconds)
