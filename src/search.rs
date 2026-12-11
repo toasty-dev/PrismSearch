@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     time::Duration,
 };
 
@@ -87,10 +87,6 @@ async fn fetch(
         read_vertical_response(response, provider, category).await?
     };
     let limit = match category {
-        Category::Web if provider == Provider::Bing => 10,
-        Category::Web if provider == Provider::Yahoo => 7,
-        Category::Web if provider == Provider::DuckDuckGo && page > 1 => 15,
-        Category::Web => 10,
         Category::News => limit.min(10),
         Category::Images => limit.min(35),
         Category::Videos => 70,
@@ -204,6 +200,7 @@ pub async fn read_bounded_response(
 pub struct Backends<'a> {
     pub client: &'a Client,
     pub brave_key: Option<&'a HeaderValue>,
+    pub provider_limits: &'a BTreeMap<Provider, usize>,
 }
 
 type ProviderHits = Result<Vec<Hit>, &'static str>;
@@ -244,6 +241,20 @@ async fn collect_hits(
     hits
 }
 
+fn provider_limit(search: Query<'_>, provider: Provider, configured: Option<usize>) -> usize {
+    if search.category != Category::Web {
+        return search.limit;
+    }
+    let (default, maximum) = match provider {
+        Provider::Brave => (search.limit, 20),
+        Provider::Wikipedia => (search.limit, 40),
+        Provider::Yahoo => (7, 7),
+        Provider::DuckDuckGo if search.page > 1 => (15, 15),
+        _ => (10, 10),
+    };
+    configured.unwrap_or(default).min(maximum)
+}
+
 pub async fn run(
     backends: &Backends<'_>,
     sources: &[Provider],
@@ -269,10 +280,15 @@ pub async fn run(
             .filter(|_| provider == Provider::Brave)
             .cloned();
         let query = query.to_owned();
+        let provider_limit = provider_limit(
+            search,
+            provider,
+            backends.provider_limits.get(&provider).copied(),
+        );
         tasks.spawn(async move {
             let search = Query {
                 text: &query,
-                limit,
+                limit: provider_limit,
                 category,
                 page,
                 timeout,
