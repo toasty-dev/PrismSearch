@@ -2,7 +2,7 @@ use reqwest::{Client, StatusCode, Url, header::HeaderValue};
 use scraper::Html;
 use serde_json::Value;
 
-use crate::providers::{Hit, Provider};
+use super::{Hit, Provider, Query, read_response};
 
 fn endpoint(
     provider: Provider,
@@ -143,7 +143,7 @@ fn parse(provider: Provider, body: &[u8], limit: usize) -> Result<Vec<Hit>, &'st
 pub async fn fetch(
     client: &Client,
     provider: Provider,
-    search: crate::search::Query<'_>,
+    search: Query<'_>,
     key: Option<&HeaderValue>,
 ) -> Result<Vec<Hit>, &'static str> {
     let url = endpoint(provider, search.text, search.page, search.limit)?;
@@ -170,11 +170,11 @@ pub async fn fetch(
         StatusCode::FORBIDDEN => return Err("Access denied"),
         _ => {}
     }
-    let body = crate::search::read_response(response).await?;
+    let body = read_response(response).await?;
     parse(provider, &body, search.limit)
 }
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/official.rs");
+    include!("../../tests/rust/official.rs");
 }

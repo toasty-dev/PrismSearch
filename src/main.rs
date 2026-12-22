@@ -1,20 +1,7 @@
 mod config;
-mod cooldown;
-mod dictionary;
-mod favicon;
-mod icon;
-mod knowledge;
-mod official;
-mod overview;
-mod preview;
-mod providers;
 mod rich;
 mod search;
-mod settings;
-mod theme;
-mod view;
-mod weather;
-mod web_transport;
+mod ui;
 
 use std::{
     convert::Infallible, env, error::Error, io, net::SocketAddr, path::PathBuf, sync::Arc,
@@ -34,13 +21,15 @@ use axum::{
     routing::{get, post},
 };
 use config::{AiOverview, BrowserSearch, Config, DictionaryMode, FaviconMode, api_key_header};
-use providers::Category;
 use reqwest::Client;
+use rich::{dictionary, knowledge, overview, weather};
+use search::{cooldown, providers::Category};
 use serde::{Deserialize, Serialize};
 use tokio::{
     net::TcpListener,
     sync::{Mutex, OwnedSemaphorePermit, RwLock, Semaphore},
 };
+use ui::{favicon, settings, view};
 
 struct Server {
     app: RwLock<Arc<App>>,

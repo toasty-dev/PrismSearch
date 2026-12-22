@@ -134,6 +134,11 @@ If the page will not open, check [the local health endpoint](http://127.0.0.1:80
 
 ## Development
 
+- `src/search/`: provider requests, parsing, cooldowns, merging and ranking.
+- `src/rich/`: local tools, definitions, weather, Wikipedia cards and AI Overview.
+- `src/ui/`: results pages, Settings, themes, icons and previews.
+- `src/main.rs` and `src/config.rs`: server routes, startup and configuration.
+
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings

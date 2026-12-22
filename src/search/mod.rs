@@ -1,3 +1,9 @@
+pub mod cooldown;
+mod official;
+pub mod providers;
+mod ranking;
+mod web_transport;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
@@ -11,13 +17,10 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
-use crate::{
+use self::{
     cooldown::Cooldown,
     providers::{Category, Hit, Provider},
 };
-
-#[path = "ranking.rs"]
-mod ranking;
 
 pub const MAX_PAGE: usize = 20;
 
@@ -63,7 +66,7 @@ async fn fetch(
     key: Option<&HeaderValue>,
 ) -> Result<Vec<Hit>, &'static str> {
     if matches!(provider, Provider::Brave | Provider::Wikipedia) {
-        return crate::official::fetch(client, provider, search, key).await;
+        return official::fetch(client, provider, search, key).await;
     }
     let Query {
         text: query,
@@ -73,7 +76,7 @@ async fn fetch(
         ..
     } = search;
     let body = if category == Category::Web {
-        crate::web_transport::fetch(client, provider, query, page).await?
+        web_transport::fetch(client, provider, query, page).await?
     } else {
         let url = vertical_url(provider, category, query, page, limit)
             .ok_or("Unsupported search category")?;
@@ -188,7 +191,7 @@ pub async fn read_bounded_response(
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
     {
-        crate::cooldown::retry_after(delay);
+        cooldown::retry_after(delay);
     }
     match response.status() {
         StatusCode::TOO_MANY_REQUESTS => return Err("Rate limited"),
@@ -361,7 +364,7 @@ pub async fn run(
         video_page(&mut results, limit, page);
     }
     if category != Category::Web {
-        crate::preview::attach(backends.client, &mut results.items).await;
+        crate::ui::preview::attach(backends.client, &mut results.items).await;
     }
     results
 }
@@ -550,5 +553,5 @@ fn strip_tracking(url: &mut Url) {
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/search.rs");
+    include!("../../tests/rust/search.rs");
 }

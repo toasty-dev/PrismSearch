@@ -3,7 +3,10 @@ use std::time::Duration;
 use reqwest::{Client, Url};
 use serde::Deserialize;
 
-use crate::{icon::Icon, search::read_bounded_response, view::escape};
+use crate::{
+    search::read_bounded_response,
+    ui::{icon::Icon, view::escape},
+};
 
 const ENDPOINT: &str = "https://api.dictionaryapi.dev/api/v2/entries/en/";
 
@@ -78,5 +81,5 @@ fn format_card(word: &str, body: &[u8]) -> Option<String> {
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/dictionary.rs");
+    include!("../../tests/rust/dictionary.rs");
 }

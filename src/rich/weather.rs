@@ -5,7 +5,7 @@ use reqwest::Client;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::icon::Icon;
+use crate::ui::icon::Icon;
 
 const MAX_BODY: usize = 64 * 1024;
 
@@ -418,5 +418,5 @@ fn map_card(location: &Location) -> Option<String> {
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/weather.rs");
+    include!("../../tests/rust/weather.rs");
 }

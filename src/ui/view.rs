@@ -5,10 +5,10 @@ use axum::{
     response::{Html, IntoResponse, Response},
 };
 
+use super::icon::Icon;
 use crate::{
     config::{AiOverview, BrowserSearch, Config},
-    icon::Icon,
-    providers::Category,
+    search::providers::Category,
     search::{self, ResultItem, Results},
 };
 
@@ -426,5 +426,5 @@ pub fn escape(text: &str) -> String {
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/view.rs");
+    include!("../../tests/rust/view.rs");
 }

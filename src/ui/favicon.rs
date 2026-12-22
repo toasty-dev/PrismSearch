@@ -120,5 +120,5 @@ fn inline_icon(bytes: &[u8]) -> Option<String> {
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/favicon.rs");
+    include!("../../tests/rust/favicon.rs");
 }
