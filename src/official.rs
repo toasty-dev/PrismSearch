@@ -168,7 +168,6 @@ pub async fn fetch(
     match response.status() {
         StatusCode::UNAUTHORIZED => return Err("Authentication failed"),
         StatusCode::FORBIDDEN => return Err("Access denied"),
-        StatusCode::TOO_MANY_REQUESTS => return Err("Rate limited"),
         _ => {}
     }
     let body = crate::search::read_response(response).await?;

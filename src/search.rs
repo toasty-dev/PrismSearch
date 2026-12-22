@@ -1,15 +1,20 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
     time::Duration,
 };
 
 use reqwest::{Client, StatusCode, Url, header::HeaderValue};
 use tokio::{
+    sync::Mutex,
     task::JoinSet,
     time::{Instant, timeout_at},
 };
 
-use crate::providers::{Category, Hit, Provider};
+use crate::{
+    cooldown::Cooldown,
+    providers::{Category, Hit, Provider},
+};
 
 #[path = "ranking.rs"]
 mod ranking;
@@ -166,9 +171,24 @@ pub async fn read_bounded_response(
             .headers()
             .get(reqwest::header::LOCATION)
             .and_then(|value| value.to_str().ok())
-            .is_some_and(|location| location.contains("/sp/captcha"))
+            .is_some_and(|location| {
+                location.contains("/sp/captcha")
+                    || location.starts_with("https://consent.google.com/")
+                    || location.starts_with("https://www.google.com/sorry/")
+                    || location.starts_with("/sorry/")
+            })
     {
         return Err("Search provider challenge");
+    }
+    if matches!(
+        response.status(),
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+    ) && let Some(delay) = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+    {
+        crate::cooldown::retry_after(delay);
     }
     match response.status() {
         StatusCode::TOO_MANY_REQUESTS => return Err("Rate limited"),
@@ -201,6 +221,9 @@ pub struct Backends<'a> {
     pub client: &'a Client,
     pub brave_key: Option<&'a HeaderValue>,
     pub provider_limits: &'a BTreeMap<Provider, usize>,
+    pub cooldown: &'a Arc<Mutex<Cooldown>>,
+    pub i2p: bool,
+    pub cache_ttl: Duration,
 }
 
 type ProviderHits = Result<Vec<Hit>, &'static str>;
@@ -209,7 +232,8 @@ async fn collect_hits(
     mut tasks: JoinSet<(Provider, ProviderHits)>,
     fast_limit: Option<usize>,
 ) -> HashMap<Provider, ProviderHits> {
-    let earliest = Instant::now() + Duration::from_millis(1250);
+    let start = Instant::now();
+    let mut contributors = 0;
     let mut deadline = None;
     let mut unique = HashSet::new();
     let mut hits = HashMap::new();
@@ -224,15 +248,20 @@ async fn collect_hits(
         let Some(result) = result else { break };
         if let Ok((provider, result)) = result {
             if let Some(limit) = fast_limit
-                && deadline.is_none()
                 && let Ok(batch) = &result
+                && !batch.is_empty()
             {
+                contributors += 1;
                 unique.extend(batch.iter().filter_map(|hit| {
                     let mut url = hit.url.clone();
                     canonical_key(&mut url)
                 }));
                 if unique.len() >= limit.min(8) {
-                    deadline = Some(earliest.max(Instant::now() + Duration::from_millis(350)));
+                    // Give a second source time to contribute before finalizing the merged page.
+                    let grace = if contributors == 1 { 2500 } else { 1250 };
+                    let next = (start + Duration::from_millis(grace))
+                        .max(Instant::now() + Duration::from_millis(350));
+                    deadline = Some(deadline.map_or(next, |current| current.min(next)));
                 }
             }
             hits.insert(provider, result);
@@ -280,6 +309,9 @@ pub async fn run(
             .filter(|_| provider == Provider::Brave)
             .cloned();
         let query = query.to_owned();
+        let cooldown = Arc::clone(backends.cooldown);
+        let route = (provider, backends.i2p);
+        let ttl = backends.cache_ttl;
         let provider_limit = provider_limit(
             search,
             provider,
@@ -293,10 +325,18 @@ pub async fn run(
                 page,
                 timeout,
             };
-            let hits =
-                tokio::time::timeout(timeout, fetch(&client, provider, search, key.as_ref()))
-                    .await
-                    .unwrap_or(Err("Timed out"));
+            let text = query.clone();
+            let hits = Cooldown::request(cooldown, route, search, ttl, async move {
+                let search = Query {
+                    text: &text,
+                    limit: provider_limit,
+                    category,
+                    page,
+                    timeout,
+                };
+                fetch(&client, provider, search, key.as_ref()).await
+            })
+            .await;
             (provider, hits)
         });
     }
@@ -342,14 +382,8 @@ fn merge(
     query: &str,
     category: Category,
 ) -> Results {
-    let (terms, phrase) = if category == Category::Web {
-        (Vec::new(), Vec::new())
-    } else {
-        (
-            query_terms(query),
-            positive_words(query).flat_map(words).take(32).collect(),
-        )
-    };
+    let terms = query_terms(query);
+    let phrase: Vec<_> = positive_words(query).flat_map(words).take(32).collect();
     let mut items: Vec<ResultItem> = Vec::new();
     let mut indexes = HashMap::new();
     let mut failed = Vec::new();
@@ -365,11 +399,7 @@ fn merge(
             let Some(canonical) = canonical_key(&mut hit.url) else {
                 continue;
             };
-            let relevance = if category == Category::Web {
-                0.0
-            } else {
-                relevance(&terms, &phrase, &hit)
-            };
+            let match_score = relevance(&terms, &phrase, &hit);
             let score = 1.0 / (20.0 + f64::from(rank));
             let index = indexes.entry(canonical.clone()).or_insert(items.len());
             if let Some(item) = items.get_mut(*index) {
@@ -379,8 +409,13 @@ fn merge(
                     if item.hit.url.scheme() == "http" && hit.url.scheme() == "https" {
                         item.hit.url = hit.url;
                     }
-                    item.relevance = item.relevance.max(relevance);
-                    if item.hit.snippet.is_empty() {
+                    // Rank the best available description, not just the first provider's copy.
+                    let better = category == Category::Web && match_score > item.relevance;
+                    if better {
+                        item.hit.title = hit.title;
+                    }
+                    item.relevance = item.relevance.max(match_score);
+                    if item.hit.snippet.is_empty() || (better && !hit.snippet.is_empty()) {
                         item.hit.snippet = hit.snippet;
                     }
                     if item.hit.preview.is_none() {
@@ -394,7 +429,7 @@ fn merge(
                     thumbnail: None,
                     key: canonical,
                     favicon: None,
-                    relevance,
+                    relevance: match_score,
                     score,
                 });
             }

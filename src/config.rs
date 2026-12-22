@@ -89,6 +89,7 @@ pub struct Config {
     pub browser_search: BrowserSearch,
     pub result_limit: usize,
     pub timeout_seconds: u64,
+    pub cache_seconds: u64,
     pub concurrent_searches: usize,
     pub weather: bool,
     pub dictionary: DictionaryMode,
@@ -118,6 +119,7 @@ impl Default for Config {
             browser_search: BrowserSearch::PostOnly,
             result_limit: 24,
             timeout_seconds: 7,
+            cache_seconds: 0,
             concurrent_searches: 2,
             weather: false,
             dictionary: DictionaryMode::Off,
@@ -324,6 +326,9 @@ impl Config {
             .any(|count| !(1..=40).contains(count))
         {
             return Err(invalid("provider_limits must be 1–40"));
+        }
+        if self.cache_seconds > 60 {
+            return Err(invalid("cache_seconds must be 0–60"));
         }
         if !(1..=40).contains(&self.result_limit)
             || !(1..=60).contains(&self.timeout_seconds)

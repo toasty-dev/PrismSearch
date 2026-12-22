@@ -7,7 +7,7 @@ Start with the [setup guide](../README.md). You can run without a config file; t
 | Key | Default | Purpose |
 | --- | --- | --- |
 | `bind` | `"127.0.0.1:8080"` | Local IP and port to listen on. |
-| `sources` | DuckDuckGo, Bing, Startpage, Yahoo | Enabled providers, in preference order for equal scores. Each search can use a subset. |
+| `sources` | DuckDuckGo, Bing, Startpage, Yahoo | Enabled providers, in preference order for equal scores. Prism merges and reranks results from all responding providers that support the category. |
 | `favicon_mode` | `"local"` | `"duckduckgo"` opts into remote favicons; `"local"` uses no network for icons. |
 | `visual_theme` | Unset | Theme saved by the visual editor. |
 | `theme_css` | Unset | Local `.css` file loaded after the visual theme; relative paths resolve beside the config. |
@@ -15,6 +15,7 @@ Start with the [setup guide](../README.md). You can run without a config file; t
 | `result_limit` | `24` | Merged results per search (1–40). |
 | `provider_limits` | Provider defaults | Optional Web results per provider per page, such as `provider_limits = { bing = 10, duckduckgo = 5, startpage = 2 }`. Counts must be 1–40 and are capped by the provider. `result_limit` still caps the merged page. |
 | `timeout_seconds` | `7` | Deadline per upstream request (1–60 seconds). |
+| `cache_seconds` | `0` | Off by default. Set 1–60 to reuse up to 64 nonempty provider responses in memory across users of this instance. Entries match the provider, route, exact query, category, page and limit. Saving Settings clears the cache. |
 | `concurrent_searches` | `2` | Active searches per process (1–16); excess searches get a busy response instead of queuing. |
 | `i2p_proxy` | Unset | HTTP(S) proxy URL for the I2P route. |
 | `require_i2p` | `false` | Force all upstream requests through the configured proxy. |
@@ -33,6 +34,12 @@ require_i2p = true
 ```
 
 Leave `require_i2p` off to choose Direct or I2P per search. I2P searches never fall back to Direct and do not change the route your browser uses for result links.
+
+## Provider requests
+
+Overlapping identical provider searches share a single fetch, even with caching off. Each provider has a separate rolling one-second budget on each route: one search for Brave, two for Google, Startpage and Yahoo, and four for the others. A search can involve multiple HTTP requests, such as loading a form before submitting it. Over-budget providers are skipped, not queued.
+
+Rate limits and access denials pause a provider for 60 seconds, and challenges for 120 seconds. Repeated blocks double the pause up to 15 minutes. Prism honors longer `Retry-After` values on HTTP 429 or 503. There are no automatic retries.
 
 ## Remote access
 
