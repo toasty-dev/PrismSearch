@@ -12,9 +12,9 @@ use reqwest::{Url, header::HeaderValue};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    providers::{DEFAULT_PROVIDERS, Provider},
     rich::Tools,
-    theme::Theme,
+    search::providers::{DEFAULT_PROVIDERS, Provider},
+    ui::theme::Theme,
 };
 
 #[derive(Deserialize, Serialize, Default, Clone, Copy, PartialEq, Eq)]

@@ -10,10 +10,7 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{
-    providers::{Category, Hit, Provider},
-    search::Query,
-};
+use super::{Category, Hit, Provider, Query};
 
 type Batch = Result<Vec<Hit>, &'static str>;
 type Route = (Provider, bool);
@@ -204,5 +201,5 @@ impl Cooldown {
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/cooldown.rs");
+    include!("../../tests/rust/cooldown.rs");
 }

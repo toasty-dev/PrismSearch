@@ -295,5 +295,5 @@ pub(super) fn rank(items: &mut [ResultItem], query: &str) {
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/ranking.rs");
+    include!("../../tests/rust/ranking.rs");
 }

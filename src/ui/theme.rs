@@ -156,5 +156,5 @@ impl Theme {
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/theme.rs");
+    include!("../../tests/rust/theme.rs");
 }

@@ -1,7 +1,7 @@
 use reqwest::{Client, Url, header};
 use scraper::{Html, Selector};
 
-use crate::{providers::Provider, search::read_response};
+use super::{Provider, read_response};
 
 fn request_error(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
@@ -380,5 +380,5 @@ async fn yahoo_canonical_response(
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/web_transport.rs");
+    include!("../../tests/rust/web_transport.rs");
 }

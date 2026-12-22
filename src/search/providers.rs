@@ -593,7 +593,7 @@ fn media_preview(card: ElementRef<'_>, images: bool, turl: Option<&str>) -> Opti
 fn bing_thumbnail(value: &str) -> Option<Url> {
     static BASE: LazyLock<Url> =
         LazyLock::new(|| Url::parse("https://www.bing.com/").expect("valid thumbnail base"));
-    BASE.join(value).ok().filter(crate::preview::allowed)
+    BASE.join(value).ok().filter(crate::ui::preview::allowed)
 }
 
 fn video_metadata(card: ElementRef<'_>) -> Option<String> {
@@ -1004,5 +1004,5 @@ fn result_url(provider: Provider, href: &str) -> Option<Url> {
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/providers.rs");
+    include!("../../tests/rust/providers.rs");
 }

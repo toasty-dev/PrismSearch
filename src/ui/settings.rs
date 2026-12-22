@@ -13,14 +13,12 @@ use axum::{
 };
 use serde::Deserialize;
 
+use super::{icon::Icon, theme::Theme, view::escape};
 use crate::{
     Server, build_app,
     config::{AiOverview, BrowserSearch, Config, DictionaryMode, FaviconMode, RichResults},
-    icon::Icon,
-    providers::{ALL, Provider},
     same_site,
-    theme::Theme,
-    view::escape,
+    search::providers::{ALL, Provider},
 };
 
 #[derive(Default, Deserialize, PartialEq, Eq)]
@@ -627,5 +625,5 @@ fn render(status: StatusCode, config: Option<&Config>, notice: Option<&str>) -> 
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/settings.rs");
+    include!("../../tests/rust/settings.rs");
 }

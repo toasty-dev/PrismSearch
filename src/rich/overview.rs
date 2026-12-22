@@ -15,7 +15,10 @@ use reqwest::{
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc};
 
-use crate::{favicon::public_host, icon::Icon, providers::Hit, search::ResultItem, view::escape};
+use crate::{
+    search::{ResultItem, providers::Hit},
+    ui::{favicon::public_host, icon::Icon, view::escape},
+};
 
 const ENDPOINT: &str = "https://api.groq.com/openai/v1/chat/completions";
 const MODEL: &str = "openai/gpt-oss-20b";
@@ -358,5 +361,5 @@ fn render_points(points: &[Point<'_>], sources: &[&Hit]) -> String {
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/overview.rs");
+    include!("../../tests/rust/overview.rs");
 }

@@ -4,7 +4,10 @@ use percent_encoding::percent_decode_str;
 use reqwest::{Client, Url};
 use serde_json::Value;
 
-use crate::{icon::Icon, preview, providers::Hit, search::read_response, view::escape};
+use crate::{
+    search::{providers::Hit, read_response},
+    ui::{icon::Icon, preview, view::escape},
+};
 
 const WIKI_HOST: &str = "en.wikipedia.org";
 const WIKI_API: &str = "https://en.wikipedia.org/w/api.php";
@@ -204,5 +207,5 @@ fn format_card(
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/knowledge.rs");
+    include!("../../tests/rust/knowledge.rs");
 }

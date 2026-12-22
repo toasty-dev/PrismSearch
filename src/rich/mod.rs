@@ -1,8 +1,13 @@
+pub mod dictionary;
+pub mod knowledge;
+pub mod overview;
+pub mod weather;
+
 use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{icon::Icon, view};
+use crate::ui::{icon::Icon, view};
 
 type Detector = fn(&str) -> Option<String>;
 
@@ -416,5 +421,5 @@ fn calculator(query: &str) -> Option<String> {
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/rich.rs");
+    include!("../../tests/rust/rich.rs");
 }

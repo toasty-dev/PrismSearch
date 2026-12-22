@@ -138,5 +138,5 @@ fn inline_raster(bytes: &[u8]) -> Option<String> {
 
 #[cfg(all(test, prism_local_tests))]
 mod tests {
-    include!("../tests/rust/preview.rs");
+    include!("../../tests/rust/preview.rs");
 }
