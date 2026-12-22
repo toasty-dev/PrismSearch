@@ -64,6 +64,7 @@ pub enum Provider {
     Yahoo,
     Brave,
     Wikipedia,
+    Google,
 }
 
 pub const DEFAULT_PROVIDERS: [Provider; 4] = [
@@ -73,13 +74,14 @@ pub const DEFAULT_PROVIDERS: [Provider; 4] = [
     Provider::Yahoo,
 ];
 
-pub const ALL: [Provider; 6] = [
+pub const ALL: [Provider; 7] = [
     Provider::DuckDuckGo,
     Provider::Bing,
     Provider::Startpage,
     Provider::Yahoo,
     Provider::Brave,
     Provider::Wikipedia,
+    Provider::Google,
 ];
 
 #[derive(Clone, Debug)]
@@ -117,6 +119,13 @@ static STARTPAGE: LazyLock<Selectors> = LazyLock::new(|| {
         ".w-gl__description, .result-description, .description",
     )
 });
+static GOOGLE: LazyLock<Selectors> = LazyLock::new(|| {
+    selectors(
+        "h3, .BNeawe.vvjwJb, .CVA68e, [role=heading][aria-level='3']",
+        "a[href^='https://'], a[href^='http://'], a[href^='//'], a[href^='/url?']",
+        ".VwiC3b, .IsZvec, .BNeawe.s3v9rd, .FrIlee > .fYyStc:not(.YVIcad), .FrIlee:not(:has(.fYyStc))",
+    )
+});
 static YAHOO: LazyLock<Selectors> =
     LazyLock::new(|| selectors("div.algo, div.algo-sr", "h3 a, a:has(h3)", ".compText"));
 
@@ -127,6 +136,7 @@ impl Provider {
             Self::Bing => "bing",
             Self::Startpage => "startpage",
             Self::Yahoo => "yahoo",
+            Self::Google => "google",
             Self::Brave => "brave",
             Self::Wikipedia => "wikipedia",
         }
@@ -138,6 +148,7 @@ impl Provider {
             Self::Bing => "Bing",
             Self::Startpage => "Startpage",
             Self::Yahoo => "Yahoo",
+            Self::Google => "Google",
             Self::Brave => "Brave Search",
             Self::Wikipedia => "Wikipedia",
         }
@@ -219,6 +230,7 @@ impl Provider {
             Self::Bing => ("https://www.bing.com/search", "q"),
             Self::Startpage => ("https://www.startpage.com/sp/search", "query"),
             Self::Yahoo => ("https://search.yahoo.com/search", "p"),
+            Self::Google => ("https://www.google.com/search", "q"),
             Self::Brave => ("https://search.brave.com/search", "q"),
             Self::Wikipedia => ("https://en.wikipedia.org/w/index.php", "search"),
         };
@@ -249,6 +261,7 @@ impl Provider {
             || lower.contains("/sp/captcha")
             || lower.contains("verify you are human")
             || lower.contains("unusual traffic")
+            || (self == Self::Google && lower.contains("action=\"https://consent.google.com/"))
         {
             return Err("Search provider challenge");
         }
@@ -270,16 +283,23 @@ impl Provider {
             (Self::Bing, _) => &*BING,
             (Self::Startpage, _) => &*STARTPAGE,
             (Self::Yahoo, _) => &*YAHOO,
+            (Self::Google, _) => &*GOOGLE,
             (Self::Brave | Self::Wikipedia, _) => {
                 return Err("Provider uses structured results");
             }
         };
-        let mut hits = Vec::new();
+        let mut hits = Vec::<Hit>::new();
         let mut recognized = false;
         for result in document.select(&selectors.result) {
-            let Some(link) = result.select(&selectors.link).next() else {
-                continue;
+            let link = if self == Self::Google {
+                result
+                    .ancestors()
+                    .filter_map(ElementRef::wrap)
+                    .find(|el| selectors.link.matches(el))
+            } else {
+                result.select(&selectors.link).next()
             };
+            let Some(link) = link else { continue };
             recognized = true;
             let Some(url) = link
                 .value()
@@ -288,17 +308,26 @@ impl Provider {
             else {
                 continue;
             };
-            let title = link.value().attr("aria-label").map_or_else(
-                || text(link, 300),
-                |label| label.chars().take(300).collect(),
-            );
+            let title = if self == Self::Google {
+                if hits.iter().any(|hit| hit.url == url) {
+                    continue;
+                }
+                text(result, 300)
+            } else {
+                link.value().attr("aria-label").map_or_else(
+                    || text(link, 300),
+                    |label| label.chars().take(300).collect(),
+                )
+            };
             if title.is_empty() {
                 continue;
             }
-            let snippet = result
-                .select(&selectors.snippet)
-                .next()
-                .map_or_default(|element| text(element, 1000));
+            let snippet = if self == Self::Google {
+                google_snippet(link)
+            } else {
+                result.select(&selectors.snippet).next()
+            }
+            .map_or_default(|element| text(element, 1000));
             hits.push(Hit {
                 title,
                 url,
@@ -309,17 +338,61 @@ impl Provider {
                 break;
             }
         }
-        if !recognized {
-            if lower.contains("no results found")
-                || lower.contains("no results.")
-                || lower.contains("did not match any documents")
-            {
+        if hits.is_empty() {
+            if reports_no_results(&lower) {
                 return Ok(Vec::new());
             }
-            return Err("Unrecognized search response");
+            if self == Self::Google {
+                check_google_response(&document, &lower)?;
+            }
+            if !recognized {
+                return Err("Unrecognized search response");
+            }
         }
         Ok(hits)
     }
+}
+
+fn reports_no_results(lower: &str) -> bool {
+    lower.contains("no results found")
+        || lower.contains("no results.")
+        || lower.contains("did not match any documents")
+}
+
+fn check_google_response(document: &Html, lower: &str) -> Result<(), &'static str> {
+    let base = Provider::Google.search_url("");
+    for heading in document.select(&GOOGLE.result) {
+        let anchor = heading
+            .ancestors()
+            .filter_map(ElementRef::wrap)
+            .find(|el| el.value().name() == "a");
+        if let Some(href) = anchor.and_then(|el| el.value().attr("href"))
+            && base.join(href).is_ok_and(|url| {
+                matches!(url.host_str(), Some("google.com" | "www.google.com"))
+                    && url.path() == "/goto"
+            })
+        {
+            return Err("Google result links unavailable");
+        }
+    }
+    // Normal results can also contain this noscript fallback.
+    if lower.contains("/httpservice/retry/enablejs") {
+        return Err("Search provider challenge");
+    }
+    Ok(())
+}
+
+fn google_snippet(link: ElementRef<'_>) -> Option<ElementRef<'_>> {
+    // Stop before a shared container can lend a neighbouring result its snippet.
+    for parent in link.ancestors().filter_map(ElementRef::wrap) {
+        if parent.select(&GOOGLE.result).nth(1).is_some() {
+            break;
+        }
+        if let Some(snippet) = parent.select(&GOOGLE.snippet).next() {
+            return Some(snippet);
+        }
+    }
+    None
 }
 
 fn parse_bing_news(document: &Html, lower: &str, limit: usize) -> Result<Vec<Hit>, &'static str> {
@@ -884,6 +957,21 @@ fn result_url(provider: Provider, href: &str) -> Option<Url> {
                     .or_else(|_| STANDARD.decode(encoded))
                     .ok()?;
                 Some(String::from_utf8(bytes).ok()?)
+            }
+            Provider::Google if matches!(host, "google.com" | "www.google.com") => {
+                match url.path() {
+                    "/url" => Some(
+                        url.query_pairs()
+                            .find(|(key, value)| {
+                                matches!(key.as_ref(), "q" | "url") && !value.is_empty()
+                            })?
+                            .1
+                            .into_owned(),
+                    ),
+                    "/search" | "/aclk" | "/goto" => return None,
+                    path if path.starts_with("/sorry/") => return None,
+                    _ => None,
+                }
             }
             Provider::Yahoo if host == "yahoo.com" || host.ends_with(".yahoo.com") => {
                 if let Some((_, rest)) = url.path().split_once("/RU=") {

@@ -17,14 +17,8 @@ mod weather;
 mod web_transport;
 
 use std::{
-    convert::Infallible,
-    env,
-    error::Error,
-    io,
-    net::SocketAddr,
-    path::PathBuf,
-    sync::Arc,
-    time::{Duration, Instant},
+    convert::Infallible, env, error::Error, io, net::SocketAddr, path::PathBuf, sync::Arc,
+    time::Duration,
 };
 
 use axum::{
@@ -40,7 +34,7 @@ use axum::{
     routing::{get, post},
 };
 use config::{AiOverview, BrowserSearch, Config, DictionaryMode, FaviconMode, api_key_header};
-use providers::{Category, Provider};
+use providers::Category;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -61,7 +55,7 @@ struct App {
     searches: Arc<Semaphore>,
     brave_key: Option<HeaderValue>,
     overview: Option<Arc<overview::Generator>>,
-    cooldown: Mutex<cooldown::Cooldown>,
+    cooldown: Arc<Mutex<cooldown::Cooldown>>,
 }
 
 #[derive(Deserialize)]
@@ -208,34 +202,16 @@ impl App {
         i2p: bool,
         browser_view: bool,
     ) -> search::Results {
-        let (active, paused): (Vec<Provider>, Vec<Provider>) = {
-            let cooldown = self.cooldown.lock().await;
-            let now = Instant::now();
-            self.config
-                .sources
-                .iter()
-                .copied()
-                .filter(|provider| provider.supports(search.category))
-                .partition(|provider| !cooldown.paused(*provider, i2p, now))
-        };
         let backends = search::Backends {
             client,
             brave_key: self.brave_key.as_ref(),
             provider_limits: &self.config.provider_limits,
+            cooldown: &self.cooldown,
+            i2p,
+            cache_ttl: Duration::from_secs(self.config.cache_seconds),
         };
         let fast = browser_view && !i2p && search.category == Category::Web && search.page == 1;
-        let mut results = search::run(&backends, &active, search, fast).await;
-        if !results.failed.is_empty() {
-            let mut cooldown = self.cooldown.lock().await;
-            for &(source, error) in &results.failed {
-                cooldown.observe(source, i2p, error, Instant::now());
-            }
-        }
-        results.failed.extend(
-            paused
-                .into_iter()
-                .map(|source| (source, "Temporarily paused after a provider block")),
-        );
+        let mut results = search::run(&backends, &self.config.sources, search, fast).await;
         if browser_view && self.config.favicon_mode == FaviconMode::DuckDuckGo {
             favicon::attach(client, &mut results.items).await;
         }
@@ -334,7 +310,7 @@ fn build_app(config: Config) -> Result<App, reqwest::Error> {
         searches: Arc::new(Semaphore::new(config.concurrent_searches)),
         brave_key,
         overview: overview.map(Arc::new),
-        cooldown: Mutex::new(cooldown::Cooldown::default()),
+        cooldown: Arc::default(),
         config,
     })
 }

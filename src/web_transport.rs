@@ -72,6 +72,10 @@ fn yahoo_redirect(base: &Url, location: &str) -> Option<Url> {
 fn paging_url(provider: Provider, query: &str, page: usize) -> Url {
     let mut url = provider.search_url(query);
     match provider {
+        Provider::Google if page > 1 => {
+            url.query_pairs_mut()
+                .append_pair("start", &((page - 1) * 10).to_string());
+        }
         Provider::Yahoo if page == 1 => {
             url.query_pairs_mut().append_pair("iscqry", "");
         }

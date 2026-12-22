@@ -72,6 +72,9 @@ pub struct SettingsForm {
     source_5: String,
     #[serde(default)]
     source_6: String,
+    #[serde(default)]
+    source_7: String,
+    limit_google: Option<String>,
     limit_duckduckgo: Option<String>,
     limit_bing: Option<String>,
     limit_startpage: Option<String>,
@@ -101,6 +104,7 @@ pub struct SettingsForm {
     browser_search: Option<BrowserSearch>,
     result_limit: usize,
     timeout_seconds: u64,
+    cache_seconds: Option<u64>,
     concurrent_searches: usize,
     #[serde(default)]
     weather: bool,
@@ -134,6 +138,7 @@ impl SettingsForm {
             self.source_4,
             self.source_5,
             self.source_6,
+            self.source_7,
         ]
         .into_iter()
         .filter(|source| !source.is_empty())
@@ -149,20 +154,20 @@ impl SettingsForm {
             (Provider::Bing, self.limit_bing),
             (Provider::Startpage, self.limit_startpage),
             (Provider::Yahoo, self.limit_yahoo),
+            (Provider::Google, self.limit_google),
             (Provider::Brave, self.limit_brave),
             (Provider::Wikipedia, self.limit_wikipedia),
         ] {
-            if let Some(value) = value {
-                if value.is_empty() {
-                    provider_limits.remove(&provider);
-                } else {
-                    let count = value
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|count| (1..=40).contains(count))
-                        .ok_or("Enter a Web result limit from 1 to 40, or leave it blank.")?;
-                    provider_limits.insert(provider, count);
-                }
+            let Some(value) = value else { continue };
+            if value.is_empty() {
+                provider_limits.remove(&provider);
+            } else {
+                let count = value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|count| (1..=40).contains(count))
+                    .ok_or("Enter a Web result limit from 1 to 40, or leave it blank.")?;
+                provider_limits.insert(provider, count);
             }
         }
         let optional = |value: String| (!value.trim().is_empty()).then(|| value.trim().to_owned());
@@ -204,6 +209,7 @@ impl SettingsForm {
             browser_search: self.browser_search.unwrap_or(current.browser_search),
             result_limit: self.result_limit,
             timeout_seconds: self.timeout_seconds,
+            cache_seconds: self.cache_seconds.unwrap_or(current.cache_seconds),
             concurrent_searches: self.concurrent_searches,
             weather: self.weather,
             dictionary: self.dictionary,
@@ -587,8 +593,9 @@ fn render(status: StatusCode, config: Option<&Config>, notice: Option<&str>) -> 
 <label>Listen address <input name="bind" required value="{}" spellcheck="false" title="Address and port; changes require a restart"></label>
 <label>I2P proxy <input type="url" name="i2p_proxy" value="{}" spellcheck="false" title="HTTP or HTTPS address of your I2P proxy"></label>
 <label>Timeout (seconds) <input type="number" name="timeout_seconds" min="1" max="60" required value="{}" title="Time limit for each provider request"></label>
+<label>Result cache (seconds) <input type="number" name="cache_seconds" min="0" max="60" required value="{}" aria-describedby="cache-note"></label>
 <label>Parallel searches <input type="number" name="concurrent_searches" min="1" max="16" required value="{}" title="Maximum number of active searches"></label>
-<label><input type="checkbox" name="require_i2p" value="true"{}> <span title="Never send searches over the Direct route">Require I2P</span></label></div></fieldset></section>
+<label><input type="checkbox" name="require_i2p" value="true"{}> <span title="Never send searches over the Direct route">Require I2P</span></label></div><p id="cache-note">0 turns caching off. Otherwise, queries and provider results stay in memory for up to 60 seconds, shared by searches on the same route.</p></fieldset></section>
 <div class="settings-actions"><button type="submit">Save settings</button><span>Applies to this instance.</span></div></div></form>"##,
             Icon::Layers,
             Icon::Search,
@@ -609,6 +616,7 @@ fn render(status: StatusCode, config: Option<&Config>, notice: Option<&str>) -> 
             config.bind,
             escape(config.i2p_proxy.as_deref().unwrap_or_default()),
             config.timeout_seconds,
+            config.cache_seconds,
             config.concurrent_searches,
             checked(config.require_i2p)
         );

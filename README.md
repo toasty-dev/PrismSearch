@@ -79,9 +79,9 @@ cargo build --release --locked
 
 ## Search
 
-- **Web:** DuckDuckGo, Bing, Startpage, and Yahoo are on by default. Results are deduplicated and ranked by provider agreement and text relevance. Optional sources: Wikipedia (no key) and [Brave Search](https://brave.com/search/api/) (`BRAVE_SEARCH_API_KEY` or a key in **Settings → Providers**).
+- **Web:** DuckDuckGo, Bing, Startpage, and Yahoo are on by default. Prism pools results from the providers you select, merges duplicate links and ranks the combined list by relevance and provider agreement. Close matches from different sites can move ahead of repeated listings from one site. Optional sources: Google (HTML, no key), Wikipedia (no key) and [Brave Search](https://brave.com/search/api/) (`BRAVE_SEARCH_API_KEY` or a key in **Settings → Providers**). Google only works when it returns results in the HTML. If it requires JavaScript, consent, or a CAPTCHA, Prism skips Google and temporarily pauses requests to it.
 - **Other categories:** Images and Videos preserve thumbnail aspect ratios. Images, Videos, News, and Shopping show Bing cards. Web, Images, Videos, and News support scrolling or **Load more**, up to 20 pages.
-- **Provider access:** Some sources use public HTML and can rate-limit or fail. Set optional Web result limits per provider under **Settings → Providers**; the same limits apply to each page. API sources receive the requested count up to their limits. HTML sources are capped locally, so a lower count does not send fewer requests. The first Direct Web page opens while providers are still searching, then fills in the ranked results. Once enough distinct results arrive, slow sources can be skipped.
+- **Provider access:** Some sources use public HTML and can rate-limit or fail. Set optional Web result limits per provider under **Settings → Providers**; the same limits apply to each page. API sources receive the requested count up to their limits. HTML sources are capped locally, so a lower count does not send fewer requests. The first Direct Web page opens while providers are still searching, then fills in the ranked results. Prism gives a second provider extra time to contribute before skipping slow sources.
 - **Address bar:** Turn on **Search by URL** under **Settings → Search**, then add `http://127.0.0.1:8080/search?q=%s` as a custom engine. URL searches can appear in browser history or proxy logs. Other categories, pagination, and MCP still use POST.
 
 ### Rich Results
@@ -128,7 +128,7 @@ Ask the client to **search with PrismSearch**. The bridge exposes `web_search(qu
 
 ## Privacy
 
-PrismSearch keeps no search history or request log. It sends queries to the selected providers without forwarding browser cookies, browser user agents, or client IP headers. Those providers still see queries and the server or proxy IP. Result links use your browser’s connection. Keep the instance on localhost unless you have configured a trusted, access-controlled proxy; PrismSearch has no built-in sign-in.
+PrismSearch writes no search history or request log. Identical searches in progress share provider requests. **Settings → Network → Result cache** optionally keeps queries and results in memory for up to 60 seconds (off by default). Direct and I2P searches never share results. It sends queries to the selected providers without forwarding browser cookies, browser user agents, or client IP headers. Those providers still see queries and the server or proxy IP. Result links use your browser’s connection. Keep the instance on localhost unless you have configured a trusted, access-controlled proxy; PrismSearch has no built-in sign-in.
 
 If the page will not open, check [the local health endpoint](http://127.0.0.1:8080/healthz) and the server terminal. If port `8080` is in use, stop the other program or change `bind` in your config without exposing the service publicly.
 

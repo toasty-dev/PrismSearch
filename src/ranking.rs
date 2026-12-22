@@ -134,6 +134,71 @@ fn nearby_cues(tokens: &[String], terms: &HashMap<&str, usize>, idf: &[f64], clu
     0.45_f64.mul_add(pair, 0.15 * triple)
 }
 
+fn title_match_bonus(
+    item: &ResultItem,
+    title: &[String],
+    phrase: &[String],
+    navigation: Option<&str>,
+) -> f64 {
+    if navigation.is_some_and(|term| {
+        title.first().is_some_and(|word| word == term) && homepage_matches(&item.key, term)
+    }) {
+        0.30
+    } else if title == phrase {
+        0.12
+    } else if phrase.len() > 1 && title.windows(phrase.len()).any(|window| window == phrase) {
+        0.08
+    } else {
+        0.0
+    }
+}
+
+fn fused_score(item: &ResultItem) -> f64 {
+    item.relevance + 0.12 * item.score / (item.score + 0.1)
+}
+
+fn diversity_host(item: &ResultItem) -> &str {
+    let host = item
+        .key
+        .host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.');
+    // shortcut: fold www only until public-suffix-aware grouping is available.
+    host.strip_prefix("www.").unwrap_or(host)
+}
+
+fn diversify(items: &mut [ResultItem], title_bonus: impl Fn(&ResultItem) -> f64) {
+    const TOP_RESULTS: usize = 6;
+    const LOOKAHEAD: usize = 2;
+    const MAX_SCORE_GAP: f64 = 0.01;
+    for position in 1..items.len().min(TOP_RESULTS) {
+        let (prefix, rest) = items.split_at_mut(position);
+        let seen = |item: &ResultItem| {
+            prefix
+                .iter()
+                .any(|earlier| diversity_host(earlier) == diversity_host(item))
+        };
+        let window = rest.len().min(LOOKAHEAD + 1);
+        let Some(offset) = rest[..window].iter().position(|item| !seen(item)) else {
+            continue;
+        };
+        let candidate = &rest[offset];
+        // Don't sacrifice a lexical or provider-consensus lead for diversity.
+        if offset == 0
+            || candidate.relevance <= 0.0
+            || fused_score(&rest[0]) - fused_score(candidate) > MAX_SCORE_GAP
+        {
+            continue;
+        }
+        let bonus = title_bonus(candidate);
+        if rest[..offset].iter().all(|item| {
+            item.relevance - candidate.relevance <= MAX_SCORE_GAP && title_bonus(item) <= bonus
+        }) {
+            rest[..=offset].rotate_right(1);
+        }
+    }
+}
+
 pub(super) fn rank(items: &mut [ResultItem], query: &str) {
     let query_words = positive_words(query);
     let phrase: Vec<_> = query_words.clone().flat_map(words).take(32).collect();
@@ -142,7 +207,7 @@ pub(super) fn rank(items: &mut [ResultItem], query: &str) {
             if query.trim().eq_ignore_ascii_case(term)
                 && !matches!(term.as_str(), "dictionary" | "news" | "time" | "weather") =>
         {
-            Some(term)
+            Some(term.as_str())
         }
         _ => None,
     };
@@ -188,21 +253,8 @@ pub(super) fn rank(items: &mut [ResultItem], query: &str) {
                     *frequency += 1.0;
                 }
             }
-            let phrase_match =
-                phrase.len() > 1 && title.windows(phrase.len()).any(|window| window == phrase);
-            let bonus = if navigation.is_some_and(|term| {
-                title.first() == Some(term) && homepage_matches(&item.key, term)
-            }) {
-                0.30
-            } else if title == phrase {
-                0.12
-            } else if phrase_match {
-                0.08
-            } else if covers_terms {
-                0.07
-            } else {
-                0.0
-            };
+            let coverage = if covers_terms { 0.07 } else { 0.0 };
+            let bonus = title_match_bonus(item, &title, &phrase, navigation).max(coverage);
             (scores, bonus, title, snippet)
         })
         .collect();
@@ -232,8 +284,13 @@ pub(super) fn rank(items: &mut [ResultItem], query: &str) {
                 .mul_add(lexical, bonus + exact_identifier_bonus(item, &identifiers)),
         );
     }
-    let score = |item: &ResultItem| item.relevance + 0.12 * item.score / (item.score + 0.1);
-    items.sort_by(|left, right| score(right).total_cmp(&score(left)));
+    items.sort_by(|left, right| fused_score(right).total_cmp(&fused_score(left)));
+    if identifiers.is_empty() && !query.contains([':', '"']) {
+        diversify(items, |item| {
+            let title = words(&item.hit.title).collect::<Vec<_>>();
+            title_match_bonus(item, &title, &phrase, navigation)
+        });
+    }
 }
 
 #[cfg(all(test, prism_local_tests))]
