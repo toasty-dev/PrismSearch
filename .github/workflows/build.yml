@@ -1,0 +1,141 @@
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x64, asset: prism-search-windows-x64.zip }
+          # Oldest supported Ubuntu, so the binary runs on older glibc versions.
+          - { os: ubuntu-22.04, name: linux-x64, asset: prism-search-linux-x64.tar.gz }
+          - { os: macos-latest, name: macos-universal, asset: prism-search-macos-universal.tar.gz }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Select repository object format
+        id: git-format
+        env:
+          EXPECTED_CHECKOUT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $format = if ($env:EXPECTED_CHECKOUT.Length -eq 64) { 'sha256' } else { 'sha1' }
+          "value=$format" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@v5
+        env:
+          GIT_DEFAULT_HASH: ${{ steps.git-format.outputs.value }}
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.ref || github.ref }}
+          persist-credentials: false
+      - name: Verify the checked-out commit and tag
+        env:
+          EXPECTED_CHECKOUT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:EXPECTED_CHECKOUT) { throw 'Checkout no longer matches the requested commit' }
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw "Tag does not match version $version" }
+          New-Item -ItemType Directory dist | Out-Null
+      - name: Build for Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target/x86_64-pc-windows-msvc/release/prism-search.exe dist
+          Compress-Archive dist/prism-search.exe "dist/${{ matrix.asset }}"
+      - name: Build for Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          # Distributions ship different OpenSSL versions, so link it statically.
+          OPENSSL_STATIC: '1'
+          OPENSSL_LIB_DIR: /usr/lib/x86_64-linux-gnu
+          OPENSSL_INCLUDE_DIR: /usr/include
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy libssl-dev
+          cargo build --release --locked
+          cp target/release/prism-search dist/
+          ldd dist/prism-search | tee libraries.txt
+          if grep -qE 'libssl|libcrypto' libraries.txt; then echo 'OpenSSL is not static'; exit 1; fi
+          tar -czf "dist/${{ matrix.asset }}" -C dist prism-search
+      - name: Build for macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+          lipo -create -output dist/prism-search target/{aarch64,x86_64}-apple-darwin/release/prism-search
+          lipo dist/prism-search -verify_arch arm64 x86_64
+          tar -czf "dist/${{ matrix.asset }}" -C dist prism-search
+      - name: Smoke test startup and Settings saves
+        run: |
+          $work = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'prism-search-smoke')).FullName
+          $exe = (Get-Item dist/prism-search* -Exclude *.zip, *.gz).FullName
+          $config = Join-Path $work 'prism.toml'
+          if ($IsWindows) {
+            $env:LOCALAPPDATA = $work
+            $config = Join-Path $work 'PrismSearch/prism.toml'
+          }
+          $server = Start-Process -FilePath $exe -WorkingDirectory $work -PassThru
+          $origin = 'http://127.0.0.1:8080'
+          try {
+            $ready = $false
+            for ($attempt = 0; $attempt -lt 20; $attempt++) {
+              if ($server.HasExited) { throw "PrismSearch exited with $($server.ExitCode)" }
+              try {
+                $response = Invoke-WebRequest -Uri "$origin/healthz" -NoProxy -TimeoutSec 2
+                if ($response.StatusCode -eq 200) { $ready = $true; break }
+              } catch {
+                Start-Sleep -Milliseconds 250
+              }
+            }
+            if (!$ready) { throw 'PrismSearch did not respond on /healthz' }
+            $form = @{
+              bind = '127.0.0.1:8080'; source_1 = 'bing'; source_2 = ''; source_3 = ''; source_4 = ''
+              theme_css = ''; i2p_proxy = ''; result_limit = '23'; timeout_seconds = '7'; concurrent_searches = '2'
+            }
+            foreach ($limit in ('23', '24')) {
+              $form.result_limit = $limit
+              $response = Invoke-WebRequest -Uri "$origin/settings" -NoProxy -Method Post `
+                -Headers @{ Origin = $origin } -ContentType 'application/x-www-form-urlencoded' -Body $form
+              if ($response.Content -notmatch 'Settings saved\.' -or (Get-Content -Raw $config) -notmatch "result_limit = $limit") {
+                throw 'Settings did not persist to the expected config path'
+              }
+            }
+          } finally {
+            if (!$server.HasExited) { Stop-Process -Id $server.Id }
+          }
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: native
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "PrismSearch $GITHUB_REF_NAME"
