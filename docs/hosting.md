@@ -47,7 +47,7 @@ PrismSearch has no accounts or built-in inbound TLS. Keep it on loopback, or use
 
 ## Run at login with systemd
 
-On a systemd-based Linux distribution, stop the foreground server first. Save Settings once or copy `examples/default.toml` to `prism.toml` if you have no config yet. From the repository root, install the binary, config, and user service:
+On a systemd-based Linux distribution, stop the foreground server first. Save Settings once or copy `examples/default.toml` to `prism.toml` if you have no config yet. If you downloaded the prebuilt binary, use its path instead of `target/release/prism-search` below. From the repository root, install the binary, config, and user service:
 
 ```sh
 install -D -m 755 target/release/prism-search "$HOME/.local/bin/prism-search"

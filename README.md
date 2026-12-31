@@ -4,10 +4,10 @@
   <p>Self-hosted metasearch. Multiple sources, one search.</p>
   <p>
     <a href="https://github.com/toasty-dev/PrismSearch/releases/latest"><img src="https://img.shields.io/github/v/release/toasty-dev/PrismSearch?color=6e56cf" alt="Latest PrismSearch release"></a>
-    <a href="https://github.com/toasty-dev/PrismSearch/actions/workflows/windows.yml"><img src="https://img.shields.io/github/actions/workflow/status/toasty-dev/PrismSearch/windows.yml?branch=main&amp;label=Windows%20build" alt="Windows build status"></a>
+    <a href="https://github.com/toasty-dev/PrismSearch/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/toasty-dev/PrismSearch/build.yml?branch=main&amp;label=Build" alt="Build status"></a>
     <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust-9e3921?logo=rust" alt="Written in Rust"></a>
   </p>
-  <p><a href="#linux-setup">Linux</a> · <a href="#windows-setup">Windows</a> · <a href="#showcase">Showcase</a> · <a href="#privacy">Privacy</a></p>
+  <p><a href="#linux-setup">Linux</a> · <a href="#windows-setup">Windows</a> · <a href="#macos-setup">macOS</a> · <a href="#showcase">Showcase</a> · <a href="#privacy">Privacy</a></p>
 </div>
 
 # AI USAGE DISCLAIMER
@@ -52,6 +52,28 @@ Screenshots use sample results. Images are from the [NASA Apollo 11 archive](htt
 
 3. Open [127.0.0.1:8080](http://127.0.0.1:8080) in your browser. Keep the terminal open while searching and press `Ctrl+C` to stop. The first Settings save creates `prism.toml` in the folder you launched from.
 
+4. To run it from any folder, add it to your PATH:
+
+   ```sh
+   install -D -m 755 target/release/prism-search "$HOME/.local/bin/prism-search"
+   ```
+
+   If `prism-search` is not found, add `export PATH="$HOME/.local/bin:$PATH"` to your shell's startup file and reopen the terminal. Prism reads and saves `prism.toml` in the folder you launch from; pass a config path to use the same one everywhere.
+
+<details>
+<summary>Use the prebuilt binary instead</summary>
+
+For x64 distributions with glibc 2.35 or newer, such as Ubuntu 22.04 and Debian 12. Build from source on Alpine, Void musl or ARM. Download `prism-search-linux-x64.tar.gz` from [releases](https://github.com/toasty-dev/PrismSearch/releases/latest), then run in the download folder:
+
+```sh
+tar -xzf prism-search-linux-x64.tar.gz
+./prism-search
+```
+
+To add it to your PATH, run `install -D -m 755 prism-search "$HOME/.local/bin/prism-search"`.
+
+</details>
+
 See [hosting and configuration](docs/hosting.md) to run at login with systemd or at boot with OpenRC or runit.
 
 ## Windows setup
@@ -64,8 +86,17 @@ Download [The zip from releases](https://github.com/toasty-dev/PrismSearch/relea
 
 Open [127.0.0.1:8080](http://127.0.0.1:8080) in your browser. Keep PowerShell open; press `Ctrl+C` to stop. The first Settings save creates `%LOCALAPPDATA%\PrismSearch\prism.toml`.
 
+To run `prism-search` from any folder, add it to your PATH, then reopen PowerShell:
+
+```powershell
+$dir = "$env:LOCALAPPDATA\Programs\PrismSearch"
+New-Item -ItemType Directory -Force $dir | Out-Null
+Copy-Item .\prism-search.exe $dir
+[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ";$dir", 'User')
+```
+
 <details>
-<summary>Build from source if no download is available</summary>
+<summary>Build from source</summary>
 
 Install [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio) with **Desktop development with C++** and the Windows SDK, then install [Rust](https://rustup.rs/). In the folder containing `Cargo.toml`, run:
 
@@ -73,6 +104,37 @@ Install [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads
 rustup default stable-x86_64-pc-windows-msvc
 cargo build --release --locked
 .\target\release\prism-search.exe
+```
+
+</details>
+
+## macOS setup
+
+Download `prism-search-macos-universal.tar.gz` from [releases](https://github.com/toasty-dev/PrismSearch/releases/latest). It runs on Apple Silicon and Intel Macs. Open Terminal in the download folder and run:
+
+```sh
+tar -xzf prism-search-macos-universal.tar.gz
+xattr -d com.apple.quarantine prism-search 2>/dev/null
+./prism-search
+```
+
+The app is not notarized by Apple; the `xattr` command lets macOS open it. Open [127.0.0.1:8080](http://127.0.0.1:8080) in your browser. Keep Terminal open; press `Ctrl+C` to stop. The first Settings save creates `prism.toml` in the folder you launched from.
+
+To run `prism-search` from any folder, add it to your PATH:
+
+```sh
+sudo install -d /usr/local/bin
+sudo install -m 755 prism-search /usr/local/bin/prism-search
+```
+
+<details>
+<summary>Build from source</summary>
+
+Run `xcode-select --install`, then install [Rust](https://rustup.rs/) and reopen Terminal. In the folder containing `Cargo.toml`, run:
+
+```sh
+cargo build --release --locked
+./target/release/prism-search
 ```
 
 </details>
