@@ -11,17 +11,52 @@ use reqwest::{
 use scraper::{Html, Selector};
 use sha2::{Digest, Sha256};
 
-use super::{Provider, browser_headers, read_response};
+use super::{Provider, browser_headers, cooldown::via_i2p, read_response};
 
 struct SessionCookie {
     value: String,
     expires: Option<Instant>,
 }
 
+type CookieJar = HashMap<String, SessionCookie>;
+
 // In-memory only, and provider-scoped: only the cookies each site needs to pass its own
 // challenge are kept, so tracking identifiers and persistent profiles never accumulate.
-static SESSION_COOKIES: LazyLock<Mutex<HashMap<Provider, HashMap<String, SessionCookie>>>> =
+// Direct and I2P sessions stay apart, so a provider cannot link the two routes.
+static SESSION_COOKIES: LazyLock<Mutex<HashMap<(Provider, bool), CookieJar>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+const TOKEN_LIFETIME: Duration = Duration::from_mins(10);
+// Startpage redirects away once a token has served about ten searches.
+const TOKEN_USES: u8 = 8;
+
+struct Token {
+    value: String,
+    expires: Instant,
+    uses: u8,
+}
+
+// Startpage's form token per route. Reusing it saves loading the homepage for every search.
+static STARTPAGE_TOKENS: Mutex<[Option<Token>; 2]> = Mutex::new([None, None]);
+
+fn take_token() -> Option<String> {
+    STARTPAGE_TOKENS.lock().expect("token lock")[usize::from(via_i2p())]
+        .as_mut()
+        .filter(|token| token.uses < TOKEN_USES && Instant::now() < token.expires)
+        .map(|token| {
+            token.uses += 1;
+            token.value.clone()
+        })
+}
+
+fn save_token(token: Option<&str>) {
+    STARTPAGE_TOKENS.lock().expect("token lock")[usize::from(via_i2p())] =
+        token.map(|value| Token {
+            value: value.to_owned(),
+            expires: Instant::now() + TOKEN_LIFETIME,
+            uses: 1,
+        });
+}
 
 fn cookie_allowed(provider: Provider, name: &str) -> bool {
     match provider {
@@ -59,7 +94,7 @@ fn store_cookies(provider: Provider, headers: &HeaderMap) {
                 }
             }
         }
-        let jar = sessions.entry(provider).or_default();
+        let jar = sessions.entry((provider, via_i2p())).or_default();
         if removed {
             jar.remove(name);
         } else {
@@ -78,7 +113,7 @@ fn store_cookies(provider: Provider, headers: &HeaderMap) {
 fn cookie_header(provider: Provider) -> Option<header::HeaderValue> {
     let list = {
         let mut sessions = SESSION_COOKIES.lock().expect("cookie store lock");
-        let jar = sessions.get_mut(&provider)?;
+        let jar = sessions.get_mut(&(provider, via_i2p()))?;
         let now = Instant::now();
         jar.retain(|_, cookie| cookie.expires.is_none_or(|expires| now < expires));
         let mut list = jar
@@ -271,6 +306,21 @@ async fn startpage_search(
     query: &str,
     page: usize,
 ) -> Result<Vec<u8>, &'static str> {
+    if let Some(token) = take_token() {
+        let body = startpage_results(client, query, page, &token).await;
+        // A rejected token redirects, challenges, or returns no results; load a fresh one once.
+        let rejected = match &body {
+            Ok(body) => !has_startpage_results(body),
+            Err(error) => matches!(
+                *error,
+                "Unexpected provider redirect" | "Search provider challenge"
+            ),
+        };
+        if !rejected {
+            return body;
+        }
+        save_token(None);
+    }
     let home = startpage_request(
         client,
         client.get("https://www.startpage.com/"),
@@ -278,13 +328,31 @@ async fn startpage_search(
         "none",
     )
     .await?;
-    let sc = startpage_sc(&home)?;
+    let token = startpage_sc(&home)?;
+    let body = startpage_results(client, query, page, &token).await?;
+    if has_startpage_results(&body) {
+        save_token(Some(&token));
+    }
+    Ok(body)
+}
+
+fn has_startpage_results(body: &[u8]) -> bool {
+    let marker = b"UIStartpage.AppSerpWeb";
+    body.windows(marker.len()).any(|window| window == marker)
+}
+
+async fn startpage_results(
+    client: &Client,
+    query: &str,
+    page: usize,
+    token: &str,
+) -> Result<Vec<u8>, &'static str> {
     let mut search = Provider::Startpage.search_url(query);
     search
         .query_pairs_mut()
         .append_pair("cat", "web")
         .append_pair("t", "device")
-        .append_pair("sc", &sc);
+        .append_pair("sc", token);
     if page > 1 {
         search
             .query_pairs_mut()

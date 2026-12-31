@@ -273,9 +273,13 @@ async fn collect_hits(
                 }));
                 if unique.len() >= limit.min(8) {
                     // Give a second source time to contribute before finalizing the merged page.
-                    let grace = if contributors == 1 { 2500 } else { 1250 };
+                    let (grace, extra) = match contributors {
+                        1 => (2500, 350),
+                        2 => (1250, 350),
+                        _ => (0, 250),
+                    };
                     let next = (start + Duration::from_millis(grace))
-                        .max(Instant::now() + Duration::from_millis(350));
+                        .max(Instant::now() + Duration::from_millis(extra));
                     deadline = Some(deadline.map_or(next, |current| current.min(next)));
                 }
             }
@@ -299,6 +303,19 @@ fn provider_limit(search: Query<'_>, provider: Provider, configured: Option<usiz
     configured.unwrap_or(default).min(maximum)
 }
 
+pub fn active_sources(
+    sources: &[Provider],
+    category: Category,
+) -> impl Iterator<Item = Provider> + Clone {
+    // Google is served from Startpage, so using both would fetch and count one source twice.
+    let startpage = category == Category::Web && sources.contains(&Provider::Startpage);
+    sources
+        .iter()
+        .copied()
+        .filter(move |source| source.supports(category))
+        .filter(move |&source| !(startpage && source == Provider::Google))
+}
+
 pub async fn run(
     backends: &Backends<'_>,
     sources: &[Provider],
@@ -313,10 +330,7 @@ pub async fn run(
         timeout,
     } = search;
     let mut tasks = JoinSet::new();
-    let active = sources
-        .iter()
-        .copied()
-        .filter(|source| source.supports(category));
+    let active = active_sources(sources, category);
     for provider in active.clone() {
         let client = backends.client.clone();
         let key = backends
@@ -402,6 +416,7 @@ fn merge(
     let mut items: Vec<ResultItem> = Vec::new();
     let mut indexes = HashMap::new();
     let mut failed = Vec::new();
+    let mut contributors = 0;
     for (provider, hits) in sources {
         let hits = match hits {
             Ok(hits) => hits,
@@ -410,12 +425,15 @@ fn merge(
                 continue;
             }
         };
+        contributors += usize::from(!hits.is_empty());
         for (rank, mut hit) in (0_u32..).zip(hits) {
             let Some(canonical) = canonical_key(&mut hit.url) else {
                 continue;
             };
             let match_score = relevance(&terms, &phrase, &hit);
-            let score = 1.0 / (20.0 + f64::from(rank));
+            // Web ranking trusts each provider's first few results far more than the rest.
+            let offset = if category == Category::Web { 1.0 } else { 20.0 };
+            let score = 1.0 / (offset + f64::from(rank));
             let index = indexes.entry(canonical.clone()).or_insert(items.len());
             if let Some(item) = items.get_mut(*index) {
                 if !item.sources.contains(&provider) {
@@ -451,7 +469,7 @@ fn merge(
         }
     }
     if category == Category::Web {
-        ranking::rank(&mut items, query);
+        ranking::rank(&mut items, query, contributors);
     } else {
         let weight = if category == Category::Videos {
             2.0

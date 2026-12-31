@@ -39,6 +39,12 @@ pub struct Cooldown {
 
 tokio::task_local! {
     static RETRY_AFTER: Cell<Duration>;
+    pub(super) static VIA_I2P: bool;
+}
+
+/// Whether the current provider request uses the I2P route.
+pub fn via_i2p() -> bool {
+    VIA_I2P.try_with(|&i2p| i2p).unwrap_or(false)
 }
 
 // The shared response reader also runs outside provider searches, e.g. for widgets.
@@ -168,7 +174,7 @@ impl Cooldown {
                     (result, RETRY_AFTER.with(Cell::get))
                 };
                 let (result, retry) = tokio::select! {
-                    output = RETRY_AFTER.scope(Cell::new(Duration::ZERO), work) => output,
+                    output = VIA_I2P.scope(route.1, RETRY_AFTER.scope(Cell::new(Duration::ZERO), work)) => output,
                     () = sender.closed() => (Err("Slow response"), Duration::ZERO),
                 };
                 let mut guard = shared.lock().await;
