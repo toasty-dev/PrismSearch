@@ -1,6 +1,6 @@
 [package]
 name = "prism-search"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 
 [dependencies]
@@ -29,5 +29,6 @@ pedantic = "warn"
 nursery = "warn"
 
 [profile.release]
-lto = "thin"
+lto = "fat"
+codegen-units = 1
 strip = true

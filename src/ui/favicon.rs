@@ -21,19 +21,17 @@ pub async fn attach(client: &Client, results: &mut [ResultItem]) {
     }
 
     let mut icons = HashMap::new();
-    for batch in hosts.chunks(8) {
-        let mut tasks = JoinSet::new();
-        for host in batch {
-            let (client, host) = (client.clone(), host.clone());
-            tasks.spawn(async move {
-                let icon = download(&client, &host).await;
-                (host, icon)
-            });
-        }
-        while let Some(task) = tasks.join_next().await {
-            if let Ok((host, icon)) = task {
-                icons.insert(host, icon);
-            }
+    let mut tasks = JoinSet::new();
+    for host in hosts {
+        let client = client.clone();
+        tasks.spawn(async move {
+            let icon = download(&client, &host).await;
+            (host, icon)
+        });
+    }
+    while let Some(task) = tasks.join_next().await {
+        if let Ok((host, icon)) = task {
+            icons.insert(host, icon);
         }
     }
     for result in results {
@@ -83,7 +81,7 @@ pub fn public_host(url: &Url) -> Option<String> {
 async fn download(client: &Client, host: &str) -> Option<String> {
     let mut response = client
         .get(format!("https://icons.duckduckgo.com/ip3/{host}.ico"))
-        .timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(1))
         .header(header::ACCEPT, "image/x-icon,image/png,image/jpeg")
         .send()
         .await

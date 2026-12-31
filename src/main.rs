@@ -165,21 +165,30 @@ impl App {
             page,
             timeout: Duration::from_secs(self.config.timeout_seconds),
         };
-        let (results, widget) =
-            tokio::join!(self.results(client, search, i2p, browser_view), widget);
-        if browser_view && page == 1 && category == Category::Web && !i2p && widget.is_none() {
-            if self.config.rich_results.wikipedia
-                && let Some(top) = results.items.first()
-                && let Some(card) = knowledge::render(client, &top.hit).await
-            {
-                return (results, Some(card));
+        let (mut results, widget) = tokio::join!(self.results(client, search, i2p), widget);
+        let enrich =
+            browser_view && page == 1 && category == Category::Web && !i2p && widget.is_none();
+        let top = results
+            .items
+            .first()
+            .filter(|_| enrich && self.config.rich_results.wikipedia)
+            .map(|item| item.hit.clone());
+        let icons = async {
+            if browser_view && self.config.favicon_mode == FaviconMode::DuckDuckGo {
+                favicon::attach(client, &mut results.items).await;
             }
-            if self.config.rich_results.overview
-                && let Some(generator) = &self.overview
-            {
-                let overview = generator.request_card(query, &results.items);
-                return (results, overview);
-            }
+        };
+        let card = async { knowledge::render(client, top.as_ref()?).await };
+        let ((), card) = tokio::join!(icons, card);
+        if card.is_some() {
+            return (results, card);
+        }
+        if enrich
+            && self.config.rich_results.overview
+            && let Some(generator) = &self.overview
+        {
+            let overview = generator.request_card(query, &results.items);
+            return (results, overview);
         }
         (results, widget)
     }
@@ -189,7 +198,6 @@ impl App {
         client: &Client,
         search: search::Query<'_>,
         i2p: bool,
-        browser_view: bool,
     ) -> search::Results {
         let backends = search::Backends {
             client,
@@ -199,12 +207,8 @@ impl App {
             i2p,
             cache_ttl: Duration::from_secs(self.config.cache_seconds),
         };
-        let fast = browser_view && !i2p && search.category == Category::Web && search.page == 1;
-        let mut results = search::run(&backends, &self.config.sources, search, fast).await;
-        if browser_view && self.config.favicon_mode == FaviconMode::DuckDuckGo {
-            favicon::attach(client, &mut results.items).await;
-        }
-        results
+        let fast = !i2p && search.category == Category::Web && search.page == 1;
+        search::run(&backends, &self.config.sources, search, fast).await
     }
 }
 
@@ -270,7 +274,8 @@ fn build_app(config: Config) -> Result<App, reqwest::Error> {
         "BRAVE_SEARCH_API_KEY",
     );
     let loopback = (config.ai_overview == AiOverview::Local)
-        .then(|| client().https_only(false).build())
+        // Plain HTTP to this machine, so skip loading the system certificates again.
+        .then(|| client().https_only(false).tls_certs_only([]).build())
         .transpose()?;
     let direct = client().build()?;
     let overview = match config.ai_overview {
@@ -438,12 +443,7 @@ async fn render_search(app: &Arc<App>, mut page: view::Page<'_>) -> Response {
         .await;
     page.results = Some(&results);
     page.widget = widget.as_deref();
-    let source_count = app
-        .config
-        .sources
-        .iter()
-        .filter(|source| source.supports(page.category))
-        .count();
+    let source_count = search::active_sources(&app.config.sources, page.category).count();
     let status = if page.category == Category::Maps && widget.is_some() {
         StatusCode::OK
     } else {
@@ -538,7 +538,6 @@ async fn api_search(
         );
     };
     let app = Arc::clone(&*server.app.read().await);
-    let sources = &app.config.sources;
     let query = payload.q.trim();
     let i2p = app.config.require_i2p;
     let page = payload.page.unwrap_or(1);
@@ -549,7 +548,8 @@ async fn api_search(
     let (results, _) = app
         .search(client, query, i2p, Category::Web, false, page)
         .await;
-    let status = search_status(&results, sources.len());
+    let source_count = search::active_sources(&app.config.sources, Category::Web).count();
+    let status = search_status(&results, source_count);
     let response = ApiResponse {
         results: results
             .items

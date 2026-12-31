@@ -126,6 +126,8 @@ static GOOGLE: LazyLock<Selectors> = LazyLock::new(|| {
         ".VwiC3b, .IsZvec, .BNeawe.s3v9rd, .FrIlee > .fYyStc:not(.YVIcad), .FrIlee:not(:has(.fYyStc))",
     )
 });
+static HEADING: LazyLock<Selector> =
+    LazyLock::new(|| Selector::parse("h3").expect("valid heading selector"));
 static YAHOO: LazyLock<Selectors> =
     LazyLock::new(|| selectors("div.algo, div.algo-sr", "h3 a, a:has(h3)", ".compText"));
 
@@ -315,7 +317,8 @@ impl Provider {
                 text(result, 300)
             } else {
                 link.value().attr("aria-label").map_or_else(
-                    || text(link, 300),
+                    // Yahoo puts the site name and breadcrumb inside the link, before the heading.
+                    || text(link.select(&HEADING).next().unwrap_or(link), 300),
                     |label| label.chars().take(300).collect(),
                 )
             };

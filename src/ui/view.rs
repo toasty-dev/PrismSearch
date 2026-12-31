@@ -162,12 +162,8 @@ impl<'a> Page<'a> {
     }
 
     fn show_results(&self, html: &mut String, results: &Results) {
-        let source_count = self
-            .config
-            .sources
-            .iter()
-            .filter(|source| source.supports(self.category))
-            .count();
+        let source_count =
+            crate::search::active_sources(&self.config.sources, self.category).count();
         let section_class = if self.category == Category::Web {
             "result-section"
         } else {
