@@ -33,6 +33,32 @@ pub const fn pageable(category: Category) -> bool {
 
 const MAX_BODY: usize = 1_500_000;
 const MAX_SHOPPING_BODY: usize = 6 * 1024 * 1024;
+// Keep the UA, client hints and Sec-Fetch headers consistent with one desktop Chrome build.
+const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
+const SEC_CH_UA: &str =
+    "\"Chromium\";v=\"138\", \"Not(A:Brand\";v=\"24\", \"Google Chrome\";v=\"138\"";
+
+pub fn browser_headers(
+    request: reqwest::RequestBuilder,
+    site: &'static str,
+) -> reqwest::RequestBuilder {
+    use reqwest::header;
+    request
+        .header(header::USER_AGENT, BROWSER_UA)
+        .header(
+            header::ACCEPT,
+            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        )
+        .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+        .header("sec-ch-ua", SEC_CH_UA)
+        .header("sec-ch-ua-mobile", "?0")
+        .header("sec-ch-ua-platform", "\"Linux\"")
+        .header("sec-fetch-dest", "document")
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-site", site)
+        .header("sec-fetch-user", "?1")
+        .header("upgrade-insecure-requests", "1")
+}
 
 pub struct ResultItem {
     pub hit: Hit,
@@ -80,19 +106,12 @@ async fn fetch(
     } else {
         let url = vertical_url(provider, category, query, page, limit)
             .ok_or("Unsupported search category")?;
-        let response = client
-            .get(url)
-            .header(reqwest::header::ACCEPT, "text/html")
-            .send()
-            .await
-            .map_err(|error| {
-                if error.is_timeout() {
-                    "Timed out"
-                } else {
-                    "Connection failed"
-                }
-            })?;
-        read_vertical_response(response, provider, category).await?
+        let max_bytes = if provider == Provider::Bing && category == Category::Shopping {
+            MAX_SHOPPING_BODY
+        } else {
+            MAX_BODY
+        };
+        web_transport::fetch_url(client, provider, url, max_bytes).await?
     };
     let limit = match category {
         Category::News => limit.min(10),
@@ -101,7 +120,13 @@ async fn fetch(
         _ => limit,
     };
     if category == Category::Web {
-        provider.parse(&String::from_utf8_lossy(&body), limit)
+        // Google's HTML now requires JavaScript, so its provider is filled from Startpage.
+        let parser = if provider == Provider::Google {
+            Provider::Startpage
+        } else {
+            provider
+        };
+        parser.parse(&String::from_utf8_lossy(&body), limit)
     } else {
         provider.parse_category(category, &String::from_utf8_lossy(&body), limit)
     }
@@ -150,19 +175,6 @@ fn vertical_url(
 
 pub async fn read_response(response: reqwest::Response) -> Result<Vec<u8>, &'static str> {
     read_bounded_response(response, MAX_BODY).await
-}
-
-async fn read_vertical_response(
-    response: reqwest::Response,
-    provider: Provider,
-    category: Category,
-) -> Result<Vec<u8>, &'static str> {
-    let max_bytes = if provider == Provider::Bing && category == Category::Shopping {
-        MAX_SHOPPING_BODY
-    } else {
-        MAX_BODY
-    };
-    read_bounded_response(response, max_bytes).await
 }
 
 pub async fn read_bounded_response(

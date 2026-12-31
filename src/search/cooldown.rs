@@ -101,7 +101,7 @@ impl Cooldown {
         let delay = Duration::from_secs((seconds << strikes).min(900)).max(retry);
         let next = now
             .checked_add(delay)
-            .unwrap_or(now + Duration::from_hours(24));
+            .unwrap_or_else(|| now + Duration::from_hours(24));
         budget.block = Some((until.max(next), (strikes + 1).min(4)));
     }
 
