@@ -1,7 +1,126 @@
-use reqwest::{Client, Url, header};
-use scraper::{Html, Selector};
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
 
-use super::{Provider, read_response};
+use reqwest::{
+    Client, Url,
+    header::{self, HeaderMap},
+};
+use scraper::{Html, Selector};
+use sha2::{Digest, Sha256};
+
+use super::{Provider, browser_headers, read_response};
+
+struct SessionCookie {
+    value: String,
+    expires: Option<Instant>,
+}
+
+// In-memory only, and provider-scoped: only the cookies each site needs to pass its own
+// challenge are kept, so tracking identifiers and persistent profiles never accumulate.
+static SESSION_COOKIES: LazyLock<Mutex<HashMap<Provider, HashMap<String, SessionCookie>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cookie_allowed(provider: Provider, name: &str) -> bool {
+    match provider {
+        Provider::Startpage => matches!(
+            name,
+            "spchal-cookie-verification" | "spchal-auth" | "sp_pow"
+        ),
+        Provider::Yahoo => name == "YBV",
+        _ => false,
+    }
+}
+
+fn store_cookies(provider: Provider, headers: &HeaderMap) {
+    let mut sessions = SESSION_COOKIES.lock().expect("cookie store lock");
+    for value in headers.get_all(header::SET_COOKIE) {
+        let Ok(raw) = value.to_str() else { continue };
+        let Some((name, cookie_value)) =
+            raw.split(';').next().and_then(|pair| pair.split_once('='))
+        else {
+            continue;
+        };
+        let name = name.trim();
+        if !cookie_allowed(provider, name) {
+            continue;
+        }
+        let mut max_age = None;
+        let mut removed = false;
+        for part in raw.split(';').skip(1) {
+            let part = part.trim();
+            if let Some(seconds) = part.strip_prefix("Max-Age=") {
+                match seconds.trim().parse::<i64>() {
+                    Ok(seconds) if seconds <= 0 => removed = true,
+                    Ok(seconds) => max_age = Some(Duration::from_secs(seconds.unsigned_abs())),
+                    Err(_) => {}
+                }
+            }
+        }
+        let jar = sessions.entry(provider).or_default();
+        if removed {
+            jar.remove(name);
+        } else {
+            jar.insert(
+                name.to_owned(),
+                SessionCookie {
+                    value: cookie_value.trim().to_owned(),
+                    expires: max_age.map(|age| Instant::now() + age),
+                },
+            );
+        }
+    }
+    drop(sessions);
+}
+
+fn cookie_header(provider: Provider) -> Option<header::HeaderValue> {
+    let list = {
+        let mut sessions = SESSION_COOKIES.lock().expect("cookie store lock");
+        let jar = sessions.get_mut(&provider)?;
+        let now = Instant::now();
+        jar.retain(|_, cookie| cookie.expires.is_none_or(|expires| now < expires));
+        let mut list = jar
+            .iter()
+            .map(|(name, cookie)| format!("{name}={}", cookie.value))
+            .collect::<Vec<_>>();
+        list.sort();
+        drop(sessions);
+        list
+    };
+    if list.is_empty() {
+        return None;
+    }
+    header::HeaderValue::from_str(&list.join("; ")).ok()
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+async fn send(
+    provider: Provider,
+    request: reqwest::RequestBuilder,
+    site: &'static str,
+) -> Result<reqwest::Response, &'static str> {
+    let mut request = browser_headers(request, site);
+    if let Some(cookie) = cookie_header(provider) {
+        request = request.header(header::COOKIE, cookie);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| request_error(&error))?;
+    store_cookies(provider, response.headers());
+    Ok(response)
+}
 
 fn request_error(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
@@ -9,6 +128,182 @@ fn request_error(error: &reqwest::Error) -> &'static str {
     } else {
         "Connection failed"
     }
+}
+
+#[derive(Debug)]
+struct Anubis {
+    id: String,
+    random_data: String,
+    difficulty: u32,
+}
+
+fn anubis_challenge(body: &[u8]) -> Result<Option<Anubis>, &'static str> {
+    let html = String::from_utf8_lossy(body);
+    let Some(marker) = html.find(r#"id="anubis_challenge""#) else {
+        return Ok(None);
+    };
+    let open = html[marker..]
+        .find('>')
+        .ok_or("Search provider challenge")?;
+    let rest = &html[marker + open + 1..];
+    let end = rest.find("</script>").ok_or("Search provider challenge")?;
+    let json: serde_json::Value =
+        serde_json::from_str(rest[..end].trim()).map_err(|_| "Search provider challenge")?;
+    let rules = json.get("rules").ok_or("Search provider challenge")?;
+    if rules.get("algorithm").and_then(serde_json::Value::as_str) != Some("fast") {
+        return Err("Search provider challenge");
+    }
+    let difficulty = rules
+        .get("difficulty")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|difficulty| u32::try_from(difficulty).ok())
+        // Each step is 16x more work; past 6 a solve would outlast the search.
+        .filter(|difficulty| *difficulty <= 6)
+        .ok_or("Search provider challenge")?;
+    let challenge = json.get("challenge").ok_or("Search provider challenge")?;
+    let id = challenge
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or("Search provider challenge")?
+        .to_owned();
+    let random_data = challenge
+        .get("randomData")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or("Search provider challenge")?
+        .to_owned();
+    Ok(Some(Anubis {
+        id,
+        random_data,
+        difficulty,
+    }))
+}
+
+fn solve_anubis(difficulty: u32, random_data: &str) -> Option<(u64, String)> {
+    let prefix = random_data.as_bytes();
+    let full_bytes = (difficulty / 2) as usize;
+    let odd_nibble = difficulty % 2 == 1;
+    let mut nonce = 0_u64;
+    loop {
+        let mut hasher = Sha256::new();
+        hasher.update(prefix);
+        hasher.update(nonce.to_string().as_bytes());
+        let hash = hasher.finalize();
+        if hash[..full_bytes].iter().all(|&byte| byte == 0)
+            && (!odd_nibble || hash[full_bytes] >> 4 == 0)
+        {
+            return Some((nonce, hex_digest(&hash)));
+        }
+        nonce = nonce.checked_add(1)?;
+    }
+}
+
+async fn startpage_request(
+    client: &Client,
+    request: reqwest::RequestBuilder,
+    redir: &str,
+    site: &'static str,
+) -> Result<Vec<u8>, &'static str> {
+    let response = send(Provider::Startpage, request, site).await?;
+    let body = read_response(response).await?;
+    let Some(challenge) = anubis_challenge(&body)? else {
+        return Ok(body);
+    };
+    let started = Instant::now();
+    // The server runs on one thread, so hashing inline would stall every other request.
+    let (nonce, hash) = tokio::task::spawn_blocking(move || {
+        solve_anubis(challenge.difficulty, &challenge.random_data)
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or("Search provider challenge")?;
+    let elapsed = started.elapsed().as_millis().to_string();
+    let mut pass =
+        Url::parse("https://www.startpage.com/.within.website/x/cmd/anubis/api/pass-challenge")
+            .expect("valid Anubis endpoint");
+    pass.query_pairs_mut()
+        .append_pair("id", &challenge.id)
+        .append_pair("response", &hash)
+        .append_pair("nonce", &nonce.to_string())
+        .append_pair("redir", redir)
+        .append_pair("elapsedTime", &elapsed);
+    let response = send(
+        Provider::Startpage,
+        client.get(pass).header(header::REFERER, redir),
+        "same-origin",
+    )
+    .await?;
+    let response = if response.status().is_redirection() {
+        let location = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or("Search provider challenge")?;
+        let target = response
+            .url()
+            .join(location)
+            .map_err(|_| "Search provider challenge")?;
+        let allowed = target.scheme() == "https"
+            && target.host_str() == Some("www.startpage.com")
+            && target.port().is_none()
+            && target.username().is_empty()
+            && target.password().is_none()
+            && (target.path() == "/" || target.path() == "/sp/search")
+            && target.fragment().is_none();
+        if !allowed {
+            return Err("Search provider challenge");
+        }
+        send(Provider::Startpage, client.get(target), "same-origin").await?
+    } else {
+        response
+    };
+    let body = read_response(response).await?;
+    if anubis_challenge(&body)?.is_some() {
+        return Err("Search provider challenge");
+    }
+    Ok(body)
+}
+
+async fn startpage_search(
+    client: &Client,
+    query: &str,
+    page: usize,
+) -> Result<Vec<u8>, &'static str> {
+    let home = startpage_request(
+        client,
+        client.get("https://www.startpage.com/"),
+        "https://www.startpage.com/",
+        "none",
+    )
+    .await?;
+    let sc = startpage_sc(&home)?;
+    let mut search = Provider::Startpage.search_url(query);
+    search
+        .query_pairs_mut()
+        .append_pair("cat", "web")
+        .append_pair("t", "device")
+        .append_pair("sc", &sc);
+    if page > 1 {
+        search
+            .query_pairs_mut()
+            .append_pair("page", &page.to_string())
+            .append_pair("segment", "startpage.udog");
+    }
+    let redir = search.as_str().to_owned();
+    startpage_request(
+        client,
+        client
+            .post("https://www.startpage.com/sp/search")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::ORIGIN, "https://www.startpage.com")
+            .header(header::REFERER, "https://www.startpage.com/")
+            .body(search.query().unwrap_or_default().to_owned()),
+        &redir,
+        "same-origin",
+    )
+    .await
 }
 
 fn startpage_sc(body: &[u8]) -> Result<String, &'static str> {
@@ -61,6 +356,25 @@ fn yahoo_redirect(base: &Url, location: &str) -> Option<Url> {
         && url.username().is_empty()
         && url.password().is_none()
         && url.path() == "/search"
+        && url.fragment().is_none()
+    {
+        Some(url)
+    } else {
+        None
+    }
+}
+
+fn yahoo_verification(base: &Url, location: &str) -> Option<Url> {
+    let url = base.join(location).ok()?;
+    if url.scheme() == "https"
+        && matches!(
+            url.host_str(),
+            Some("search.yahoo.com" | "us.search.yahoo.com" | "uk.search.yahoo.com")
+        )
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/_bv/y"
         && url.fragment().is_none()
     {
         Some(url)
@@ -233,6 +547,19 @@ fn duck_continuation(
     }
 }
 
+pub async fn fetch_url(
+    client: &Client,
+    provider: Provider,
+    url: Url,
+    max_bytes: usize,
+) -> Result<Vec<u8>, &'static str> {
+    if provider == Provider::Startpage {
+        return startpage_request(client, client.get(url.clone()), url.as_str(), "none").await;
+    }
+    let response = send(provider, client.get(url), "none").await?;
+    super::read_bounded_response(response, max_bytes).await
+}
+
 pub async fn fetch(
     client: &Client,
     provider: Provider,
@@ -242,47 +569,25 @@ pub async fn fetch(
     if !(1..=20).contains(&page) {
         return Err("Invalid search page");
     }
-    let request = match provider {
-        Provider::Startpage => {
-            let response = client
-                .get("https://www.startpage.com/")
-                .header(header::ACCEPT, "text/html")
-                .send()
-                .await
-                .map_err(|error| request_error(&error))?;
-            let sc = startpage_sc(&read_response(response).await?)?;
-            let mut form = Url::parse("https://www.startpage.com/").expect("valid endpoint");
-            form.query_pairs_mut()
-                .append_pair("query", query)
-                .append_pair("cat", "web")
-                .append_pair("t", "device")
-                .append_pair("sc", &sc);
-            if page > 1 {
-                form.query_pairs_mut()
-                    .append_pair("page", &page.to_string())
-                    .append_pair("segment", "startpage.udog");
-            }
-            client
-                .post("https://www.startpage.com/sp/search")
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .header(header::ORIGIN, "https://www.startpage.com")
-                .header(header::REFERER, "https://www.startpage.com/")
-                .body(form.query().unwrap_or_default().to_owned())
-        }
+    if matches!(provider, Provider::Startpage | Provider::Google) {
+        return startpage_search(client, query, page).await;
+    }
+    let (request, site) = match provider {
         Provider::DuckDuckGo => {
             let mut form = provider.search_url(query);
             form.query_pairs_mut().append_pair("b", "");
             let body = form.query().unwrap_or_default().to_owned();
             let body = if page > 1 {
-                let response = client
-                    .post("https://html.duckduckgo.com/html/")
-                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .header(header::REFERER, "https://html.duckduckgo.com/")
-                    .header(header::ACCEPT, "text/html")
-                    .body(body)
-                    .send()
-                    .await
-                    .map_err(|error| request_error(&error))?;
+                let response = send(
+                    provider,
+                    client
+                        .post("https://html.duckduckgo.com/html/")
+                        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                        .header(header::REFERER, "https://html.duckduckgo.com/")
+                        .body(body),
+                    "same-origin",
+                )
+                .await?;
                 let first = read_response(response).await?;
                 match duck_continuation(&first, query, page)? {
                     Some(body) => body,
@@ -291,20 +596,19 @@ pub async fn fetch(
             } else {
                 body
             };
-            client
-                .post("https://html.duckduckgo.com/html/")
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .header(header::REFERER, "https://html.duckduckgo.com/")
-                .body(body)
+            (
+                client
+                    .post("https://html.duckduckgo.com/html/")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .header(header::REFERER, "https://html.duckduckgo.com/")
+                    .body(body),
+                "same-origin",
+            )
         }
         Provider::Bing if page > 1 => return bing_paged(client, query, page).await,
-        _ => client.get(paging_url(provider, query, page)),
+        _ => (client.get(paging_url(provider, query, page)), "none"),
     };
-    let response = request
-        .header(header::ACCEPT, "text/html")
-        .send()
-        .await
-        .map_err(|error| request_error(&error))?;
+    let response = send(provider, request, site).await?;
     let response = if provider == Provider::Yahoo {
         yahoo_canonical_response(client, response).await?
     } else {
@@ -315,17 +619,15 @@ pub async fn fetch(
 }
 
 async fn bing_paged(client: &Client, query: &str, page: usize) -> Result<Vec<u8>, &'static str> {
-    let get = |url| client.get(url).header(header::ACCEPT, "text/html");
-    let first = get(Provider::Bing.search_url(query))
-        .send()
-        .await
-        .map_err(|error| request_error(&error))?;
+    let first = send(
+        Provider::Bing,
+        client.get(Provider::Bing.search_url(query)),
+        "none",
+    )
+    .await?;
     let first = read_response(first).await?;
     let url = bing_next_page(&first, query, page).ok_or("Bing continuation unavailable")?;
-    let response = get(url)
-        .send()
-        .await
-        .map_err(|error| request_error(&error))?;
+    let response = send(Provider::Bing, client.get(url), "same-origin").await?;
     let body = read_response(response).await?;
     let first_hits = Provider::Bing.parse(&String::from_utf8_lossy(&first), 10)?;
     let next_hits = Provider::Bing.parse(&String::from_utf8_lossy(&body), 10)?;
@@ -343,7 +645,7 @@ async fn yahoo_canonical_response(
     client: &Client,
     mut response: reqwest::Response,
 ) -> Result<reqwest::Response, &'static str> {
-    for _ in 0..3 {
+    for _ in 0..4 {
         if !response.status().is_redirection() {
             break;
         }
@@ -354,26 +656,28 @@ async fn yahoo_canonical_response(
         else {
             break;
         };
-        if let Ok(target) = response.url().join(location) {
-            if target.path().starts_with("/_bv/") {
-                return Err("Yahoo requires browser verification");
-            }
-            if matches!(
+        if let Ok(target) = response.url().join(location)
+            && matches!(
                 target.host_str(),
                 Some("consent.yahoo.com" | "guce.yahoo.com")
-            ) {
-                return Err("Yahoo requires browser consent");
-            }
+            )
+        {
+            return Err("Yahoo requires browser consent");
         }
-        let Some(url) = yahoo_redirect(response.url(), location) else {
-            break;
+        let url = if response
+            .url()
+            .join(location)
+            .is_ok_and(|target| target.path() == "/_bv/y")
+        {
+            yahoo_verification(response.url(), location)
+                .ok_or("Yahoo requires browser verification")?
+        } else {
+            let Some(url) = yahoo_redirect(response.url(), location) else {
+                break;
+            };
+            url
         };
-        response = client
-            .get(url)
-            .header(header::ACCEPT, "text/html")
-            .send()
-            .await
-            .map_err(|error| request_error(&error))?;
+        response = send(Provider::Yahoo, client.get(url), "same-origin").await?;
     }
     Ok(response)
 }

@@ -837,14 +837,16 @@ fn structured_snippet(
 }
 
 fn parse_startpage(html: &str, limit: usize) -> Result<Vec<Hit>, &'static str> {
+    let marker = "UIStartpage.AppSerpWeb";
     let json = html
-        .split_once("UIStartpage.AppSerpWeb")
-        .ok_or("Unrecognized search response")?
-        .1
-        .trim_start()
-        .strip_prefix(',')
-        .ok_or("Unrecognized search response")?
-        .trim_start();
+        .match_indices(marker)
+        .find_map(|(index, _)| {
+            html[index + marker.len()..]
+                .trim_start()
+                .strip_prefix(',')
+                .map(str::trim_start)
+        })
+        .ok_or("Unrecognized search response")?;
     let value: serde_json::Value = serde_json::Deserializer::from_str(json)
         .into_iter()
         .next()
